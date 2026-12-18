@@ -1,6 +1,6 @@
 fn main() {
-    println!("cargo:rerun-if-changed=../../assets/branding/bahamut-lagoon-rwe.png");
-    println!("cargo:rerun-if-changed=../../assets/branding/bahamut-lagoon-rwe.ico");
+    println!("cargo:rerun-if-changed=../../assets/Bahamut-Lagoon-RWE-HD.png");
+    println!("cargo:rerun-if-changed=../../assets/BahamutLagoonRWE.ico");
     println!("cargo:rerun-if-changed=../../tools/pack-logo.ps1");
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     let status = std::process::Command::new("powershell.exe")
@@ -11,7 +11,7 @@ fn main() {
     assert!(status.success(), "Cannot decode title PNG");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut res = winres::WindowsResource::new();
-        let ico = std::path::Path::new("../../assets/branding/bahamut-lagoon-rwe.ico");
+        let ico = std::path::Path::new("../../assets/BahamutLagoonRWE.ico");
         if ico.exists() {
             res.set_icon(ico.to_str().unwrap());
         }

@@ -1,7 +1,7 @@
 param([Parameter(Mandatory=$true)][string]$Destination)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
-$source = Join-Path $PSScriptRoot '../assets/branding/bahamut-lagoon-rwe.png'
+$source = Join-Path $PSScriptRoot '../assets/Bahamut-Lagoon-RWE-HD.png'
 $logo = [System.Drawing.Bitmap]::new((Resolve-Path $source).Path)
 function Write-Bitmap($logo, $Destination) {
 try {

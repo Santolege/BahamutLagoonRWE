@@ -1,6 +1,6 @@
 # Bahamut Lagoon RUST Windows Edition
 
-![Bahamut Lagoon: Rust Windows Edition](assets/branding/bahamut-lagoon-rwe.png)
+![Bahamut Lagoon: Rust Windows Edition](assets/Bahamut-Lagoon-RWE-HD.png)
 
 **Bahamut Lagoon RWE** is Santolege's unofficial Windows port of Square's Super Famicom tactical RPG. It recompiles game code from your own cartridge image into a native Windows x64 application. The Rust runtime handles the console's graphics, sound and input. The port menu can be displayed in English, Russian or Ukrainian. With the public kit's default data, the story text comes from the supplied image.
 

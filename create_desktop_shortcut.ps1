@@ -1,6 +1,6 @@
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Exe = Join-Path $Root "target\release\BahamutLagoonRWE.exe"
-$Icon = Join-Path $Root "assets\branding\bahamut-lagoon-rwe.ico"
+$Icon = Join-Path $Root "assets\BahamutLagoonRWE.ico"
 $Desktop = [Environment]::GetFolderPath("Desktop")
 $LinkPath = Join-Path $Desktop "Bahamut Lagoon RWE.lnk"
 
