@@ -1,0 +1,19 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/bl-runtime",
+    "crates/bl-recomp",
+    "crates/bl-game",
+    "crates/bl-app",
+]
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+
+[profile.release]
+opt-level = 3
+codegen-units = 16
+
+[profile.release.package.bl-game]
+opt-level = 1

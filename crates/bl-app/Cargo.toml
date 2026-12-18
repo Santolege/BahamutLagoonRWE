@@ -1,0 +1,20 @@
+[package]
+name = "bl-app"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "BahamutLagoonRWE"
+path = "src/main.rs"
+
+[dependencies]
+bl-runtime = { path = "../bl-runtime" }
+bl-game = { path = "../bl-game" }
+minifb = "0.27"
+cpal = "0.15"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+ureq = { version = "2.10", features = ["json"] }
+
+[build-dependencies]
+winres = "0.1"

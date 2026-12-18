@@ -1,0 +1,7 @@
+[package]
+name = "bl-game"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+bl-runtime = { path = "../bl-runtime" }
