@@ -598,11 +598,17 @@ impl Ppu {
         }
 
         if phase_colour!=0 {ci=phase_colour;}
-        if !self.labels.is_empty() && map_addr>=0x4800 {
-            if let Some(Some((source,rows))) = self.labels.get(map_addr.wrapping_sub(0x4800)) {
+        if !self.labels.is_empty() {
+            let index = match map_addr {
+                0x4461..=0x449e if bg_idx==2 => 0x1b00 + (map_addr-0x4461),
+                0x4800..=0x62ff => map_addr-0x4800,
+                _ => usize::MAX,
+            };
+            if let Some(Some((source,rows))) = self.labels.get(index) {
                 if entry == *source && !layer.tile_16x16 {
                     let row = rows[py];
-                    let squad=matches!(entry>>8,0x20|0x24|0x28|0);
+                    let squad=matches!(entry>>8,0x20|0x24|0x28|0)
+                        || (entry >> 8 == 0x21 && self.save_maps() && (0x5000..0x5800).contains(&map_addr));
                     if squad {prio=true;}
                     let damage = (entry==0x380b && self.vram[map_addr+1]==0x381b)
                         || (entry==0x381b && self.vram[map_addr-1]==0x380b);
@@ -613,7 +619,7 @@ impl Ppu {
                              if nearby {6} else {0}
                          }
                          else if py>0 && px>0 && rows[py-1] & (0x80 >> (px-1)) != 0 {
-                             if (0x62c2..=0x62fd).contains(&map_addr) {2} else {3}
+                             if index>=0x1ac2 {2} else {3}
                          }
                          else if !squad && bpp==4 {4} else {0};
                 }

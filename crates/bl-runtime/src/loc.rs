@@ -69,6 +69,24 @@ impl LocalizationEngine {
         }
     }
 
+    // The script hardcodes the ship name, sometimes on a different line
+    // from the English mention. Use the translated line to detect it.
+    fn ship_line(&self, key: &str, text: &str, slot: &[u8]) -> Option<String> {
+        if !text.contains("Фаренгейт") {
+            return None;
+        }
+        let decoded = crate::names::decode(slot)?;
+        let name = decoded.trim();
+        if name.is_empty() || name == "FARENEIT" {
+            return None;
+        }
+        // Keep player names verbatim. Inflected forms use a generic noun.
+        Some(match self.lookup(&format!("{key} {{SHIP}}")) {
+            Some(template) => template.replace("{SHIP}", name),
+            None => text.replace("Фаренгейт", name),
+        })
+    }
+
     pub fn load_json_str(&mut self, text: &str, is_ru: bool) {
         if let Ok(map) = serde_json::from_str::<HashMap<String, String>>(text.trim_start_matches('\u{feff}')) {
             let target = if is_ru { &mut self.ru_map } else { &mut self.uk_map };
@@ -195,14 +213,20 @@ impl LocalizationEngine {
     /// Arena help text uses a separate ROM pointer and two interleaved rows.
     pub fn arena_description(&self, bus: &mut SnesBus) {
         let ppu=&mut bus.ppu;
-        if self.lang==LocLanguage::Off || ppu.bgmode!=10 || ppu.obsel!=0x63
-            || bus.wram[0x60]!=0xee || ppu.vram[0x62c2]!=0x2018 {return;}
+        if self.lang==LocLanguage::Off || ppu.bgmode!=10 || ppu.obsel!=0x63 {return;}
         let ptr=u16::from_le_bytes([bus.wram[0x5e],bus.wram[0x5f]]);
-        if !(0x2000..0x4000).contains(&ptr) {return;}
+        let bank=bus.wram[0x60];
+        let (base,first,columns,index) = match (bank,ptr) {
+            (0xee,0x2000..=0x3fff) => (0x62c2,0x2018,28,0x1ac2),
+            // Boss lines use a separate BG3 window, not the help box.
+            (0xdd,0x88b7|0x88ed|0x8923) => (0x4461,0x2098,30,0x1b00),
+            _ => return,
+        };
+        if ppu.vram[base]!=first {return;}
         let mut raw=Vec::new();
         for i in 0..40 {
-            let b=bus.rom.read_hirom(0xee,ptr+i);
-            if b==0xff {break;}
+            let b=bus.rom.read_hirom(bank,ptr+i);
+            if b==0xff || (bank==0xdd && b==0xfc) {break;}
             if b>=0xf0 {return;}
             raw.push(b);
         }
@@ -212,15 +236,14 @@ impl LocalizationEngine {
         if glyphs.is_empty() || glyphs.len()>42 {return;}
         // The description uses a pair of rows of interleaved 2-bpp tiles.
         // Require a complete row before replacing it, including during DMA.
-        let base=0x62c2;
-        for x in 0..28 {
-            if ppu.vram[base+x]!=0x2018+(x*2) as u16
-                || ppu.vram[base+32+x]!=0x2019+(x*2) as u16 {return;}
+        for x in 0..columns {
+            if ppu.vram[base+x]!=first+(x*2) as u16
+                || ppu.vram[base+32+x]!=first+1+(x*2) as u16 {return;}
         }
-        ppu.labels.resize(0x1b00,None);
-        let width=(glyphs.len()*8).min(224);
-        let left=(224-width)/2;
-        for x in 0..28 {
+        ppu.labels.resize(index+64,None);
+        let width=(glyphs.len()*8).min(columns*8);
+        let left=(columns*8-width)/2;
+        for x in 0..columns {
             let mut rows=[0;16];
             for b in 0..8 {
                 let px=x*8+b;
@@ -232,7 +255,7 @@ impl LocalizationEngine {
             }
             for half in 0..2 {
                 let addr=base+x+half*32;
-                ppu.labels[addr-0x4800]=Some((ppu.vram[addr],rows[half*8..half*8+8].try_into().unwrap()));
+                ppu.labels[index+x+half*32]=Some((ppu.vram[addr],rows[half*8..half*8+8].try_into().unwrap()));
             }
         }
     }
@@ -243,7 +266,10 @@ impl LocalizationEngine {
     pub fn prepare_battle_tiles(&self, ppu: &mut crate::ppu::Ppu) {
         ppu.phase_ink.clear();
         let menus=ppu.squad_maps();
-        let slots = ppu.bgmode==9 && menus && ppu.save_maps();
+        // Shop equipment and save slots share the BG bases. The attack
+        // header identifies the right-hand equipment panel.
+        let stats = menus && ppu.vram[0x5271..0x5275] == [0x283c,0x285e,0x283a,0x2836];
+        let slots = ppu.bgmode==9 && menus && !stats && ppu.save_maps();
         let labels = &mut ppu.labels;
         let arena=ppu.bgmode==10 && ppu.obsel==0x63;
         if self.lang == LocLanguage::Off || (!arena && (ppu.bgmode!=9 || ppu.obsel!=3)) {
@@ -352,14 +378,30 @@ impl LocalizationEngine {
                     if row[4..7]==[0x205d,0x205d,0x205f] {
                         paint(4,3,if uk {"Ні"} else {"Нет"});
                     }
-                    if row[11..18]==[0x28bb,0x28c0,0x28b9,0x28c8,0x28cc,0x28bd,0x28ca] {
-                        paint(11,7,if uk {"РОЗДІЛ"} else {"ГЛАВА"});
-                    }
                     if row[13..19]==[0,0x28cc,0x28c1,0x28c5,0x28bd,0] {
                         paint(13,6,if uk {" ЧАС"} else {"ВРЕМЯ"});
                     }
                     if row[13..20]==[0x28c6,0x28c7,0,0x28bc,0x28b9,0x28cc,0x28b9] {
                         paint(13,7,if uk {"ВІЛЬНО"} else {"ПУСТО"});
+                    }
+                    if row[11..18]==[0x28bb,0x28c0,0x28b9,0x28c8,0x28cc,0x28bd,0x28ca] {
+                        paint(11,7,if uk {"РОЗДІЛ"} else {"ГЛАВА"});
+                        // The save list draws each short title as two rows of
+                        // generated tiles. Only replace completed title buffers.
+                        if let Some(title) = save_chapter_title(row[19], row[20], uk) {
+                            let next = base + (y + 1) * 32 + 11;
+                            let first = ppu.vram[next];
+                            if y + 2 < 64 && (0x2100..=0x21e0).contains(&first)
+                                && (0..32).all(|n| ppu.vram[next + n / 16 * 32 + n % 16] == first + n as u16)
+                            {
+                                for n in 0..32 {
+                                    let offset = 43 + n / 16 * 32 + n % 16;
+                                    let glyph = title.chars().nth(n)
+                                        .map(cyrillic_glyph_8x8).unwrap_or([0; 8]);
+                                    labels[at + offset] = Some((first + n as u16, glyph));
+                                }
+                            }
+                        }
                     }
                     continue;
                 }
@@ -438,9 +480,52 @@ impl LocalizationEngine {
                 }
                 if menus && !squad {
                     let uk=self.lang==LocLanguage::UkrainianRwe;
+                    let shop = base == 0x4800 && ppu.vram[0x4864..0x4866] == [0x2034, 0x205e]
+                        && ppu.vram[0x48a4..0x48a6] == [0x205e, 0x2070];
+                    if shop {
+                        match y {
+                            2 => { paint(11, 1, " "); paint(19, 10, " "); }
+                            3 => {
+                                paint(4, 4, "Куп.");
+                                paint(9, 9, if uk { "Спорядити" } else { "Экипировать" });
+                                paint(19, 11, if uk { "Хто носить" } else { "Кто носит" });
+                            }
+                            4 => paint(9, 1, " "),
+                            5 => {
+                                paint(4, 4, "Прод.");
+                                paint(9, 9, if uk { "Огляд" } else { "Обзор" });
+                            }
+                            9 if row[7] == 0x203c => paint(7, 4, " шт."),
+                            12 => paint(19, 1, " "),
+                            13 => paint(19, 10, if uk { "Гроші" } else { "Деньги" }),
+                            18 => paint(25, 1, " "),
+                            19 => paint(19, 10, if uk { "У запасі" } else { "В запасе" }),
+                            24 => paint(19, 10, " "),
+                            25 => paint(19, 11, if uk { "Споряджено" } else { "Надето" }),
+                            _ => {}
+                        }
+                        if matches!(y, 2..=5) { continue; }
+                    }
+                    if base == 0x4800 && row[3..8] == [0x2853,0x28a1,0x284f,0x2899,0x28a1] {
+                        paint(3, 5, if uk { "Загін " } else { "Отряд " });
+                    }
+                    if base == 0x4800 && row[3..7] == [0x2846,0x2865,0x285a,0x2834] {
+                        paint(3, 7, if uk { "Інші" } else { "Прочие" });
+                    }
+                    if base == 0x4800 && row[26..28] == [0x28c4,0x28ce] && row[11] >> 8 == 0x20 {
+                        for (x,n) in [(11,7),(18,8)] {
+                            let bytes: Vec<_> = row[x..x+n].iter().take_while(|w| **w >> 8 == 0x20).map(|w| *w as u8).collect();
+                            if let Some(label) = self.battle_label(decode_vwf_line(&bytes).trim()) {
+                                paint(x,n,&format!("{label} "));
+                            } else if x == 11 {
+                                if let Some(name) = crate::names::decode(&bytes) { paint(x,n,&name); }
+                            }
+                        }
+                        paint(26,2,if uk { "Рв" } else { "Ур" });
+                        continue;
+                    }
                     // Equipment attribute names have kana voicing marks in
                     // the preceding row. Match the full label before clearing.
-                    let stats=&ppu.vram[0x5271..0x5275]==[0x283c,0x285e,0x283a,0x2836];
                     if stats && base==0x5000 {
                         let label=match y {
                             18|20|22|28|30 => " ",
@@ -516,7 +601,11 @@ impl LocalizationEngine {
                         if let Some(label)=self.battle_label(decode_vwf_line(&bytes).trim()) {
                             let mut limit=x;
                             while limit<32 && row[limit]==0 && limit-start<9 {limit+=1;}
-                            paint(start,limit-start,label);
+                            if (shop || stats) && start == 4 && limit == 13 {
+                                paint(start, 8, label);
+                            } else {
+                                paint(start,limit-start,label);
+                            }
                         }
                     }
                     continue;
@@ -584,6 +673,15 @@ impl LocalizationEngine {
                     for (x,n) in fields {
                         if n==0 {continue;}
                         let raw:Vec<_>=row[x..x+n].iter().map(|w|*w as u8).collect();
+                        if single_name {
+                            if let Some(name) = crate::names::decode(&raw) {
+                                let name = name.trim();
+                                if !DRAGON_NAMES.contains(&name) {
+                                    paint(x, n, name);
+                                    continue;
+                                }
+                            }
+                        }
                         if let Some(label)=self.battle_label(decode_vwf_line(&raw).trim()) {
                             paint(x,n,label);
                         } else if x==1 && raw.iter().any(|b|(0x40..=0x89).contains(b)) {
@@ -724,9 +822,40 @@ impl LocalizationEngine {
                 None => (bytes.as_slice(), lo),
             };
             let decoded = decode_script_line(dialogue);
+            if let Some(prefix) = dialogue.strip_suffix(&[0xef,0xbd,0xd0,0xc8,0xef,0xcd,0xc8,0xa6]) {
+                // A chosen name such as FIRE must not be translated as a spell.
+                let dragon = bus.wram[0x2b10..0x2b48].chunks_exact(8).zip(DRAGON_NAMES).find(|(slot, _)| {
+                    let end=slot.iter().position(|&b| b>=0xf0).unwrap_or(8);
+                    end>0 && &slot[..end]==prefix
+                });
+                if let Some((slot, default)) = dragon {
+                    let custom=crate::names::decode(slot)?;
+                    let display = if custom == default {
+                        self.battle_label(default).or_else(|| self.lookup(default)).unwrap_or(&custom)
+                    } else {
+                        &custom
+                    };
+                    let exp=if self.lang==LocLanguage::UkrainianRwe {"досвід"} else {"опыт"};
+                    return Some((format!("{display} +{exp}"),lo,hi));
+                }
+            }
             let name = decoded.split_whitespace().collect::<Vec<_>>()
                 .join(" ").replace(", ",",").to_uppercase();
-            // Ordinary rows, including dialogue, are supplied by the local pack.
+            // The first row scrolls away before the player can pause. Keep
+            // the warning complete on the two remaining lines of this prompt.
+            if matches!(name.as_str(), "DRAGONS..." | "SOIS PRUDENTS!!")
+                && buf.starts_with(&[0xa8, 0xc4, 0x26, 0xef])
+                && decode_vwf_line(&buf[1..27]) == "La magie atteint aussi les"
+            {
+                let uk = self.lang == LocLanguage::UkrainianRwe;
+                let line = match (name.as_str(), uk) {
+                    ("DRAGONS...", false) => "Чары заденут",
+                    ("DRAGONS...", true) => "Чари зачеплять",
+                    (_, false) => "и драконов!",
+                    (_, true) => "і драконів!",
+                };
+                return Some((line.to_owned(), lo, hi));
+            }
             let player = &bus.wram[0x2b00..0x2b08];
             let len = player.iter().position(|&b| b>=0xf0).unwrap_or(8);
             if len>0 && dialogue.starts_with(&player[..len]) {
@@ -880,6 +1009,23 @@ impl LocalizationEngine {
         // but do not translate a suffix in the middle of an English sentence.
         let is_credits = (bus.wram[0x41] & 0x04) != 0;
         if is_credits && bus.wram[0xce00] != 0 { return false; }
+        // The east counter points into Japanese control data 29 bytes
+        // before the English hint. Skip only this verified broken prefix.
+        if !is_credits && bank == 0x7f && base_addr == 0xbab0 && y_start == 0
+            && bus.wram[0x1bab0..0x1bab5] == [0xf1,0x27,0xf0,0x65,0xf1]
+            && bus.wram[0x1bae4] == 0xfe
+            && decode_vwf_line(&bus.wram[0x1bacd..0x1bae4]) == "if you cast magics with"
+        {
+            if let Some(text) = self.lookup("AND IF YOU CAST MAGICS WITH") {
+                if render_vwf_cyrillic_to_wram(bus, text, 0) {
+                    bus.wram[0xce00] = 0;
+                    cpu.y = 0xbae4 - base_addr;
+                    cpu.a = (cpu.a & 0xff00) | 0xfe;
+                    cpu.pc = 0x7f52;
+                    return true;
+                }
+            }
+        }
         // F4 starts a new name segment even when a word directly precedes it.
         if y_start != 0 && !is_credits && bus.read(bank, base_addr.wrapping_add(y_start)) != 0xf4 {
             let mut pos = y_start;
@@ -986,6 +1132,19 @@ impl LocalizationEngine {
             self.seen_strings.push(key.clone());
         }
 
+        // The cabin line needs the genitive, unlike "Princess <name>!".
+        let cabin = if key == "PRINCESS" && term_byte == 0xf4 && !is_credits {
+            let mut tail = Vec::new();
+            for i in 2..=11 {
+                let b = bus.read(bank, base_addr.wrapping_add(cur_y).wrapping_add(i));
+                if b >= 0xf0 { break; }
+                tail.push(b);
+            }
+            decode_vwf_line(&tail).trim().eq_ignore_ascii_case("is still")
+        } else {
+            false
+        };
+
         let map = match self.lang {
             LocLanguage::RussianRwe => &self.ru_map,
             LocLanguage::UkrainianRwe => &self.uk_map,
@@ -1000,7 +1159,13 @@ impl LocalizationEngine {
         // Only apply explicit continuation entries, after name-specific overrides.
         let continuation = (!is_credits && decoded.trim_start().starts_with(|c:char| c.is_ascii_lowercase()))
             .then(|| format!("{key} {{CONT}}"));
-        let Some(translated) = variant.as_ref().and_then(|k| map.get(k))
+        // The drill opens with "Go..." directly followed by "Right  Right".
+        let drill = key == "GO..." && bank == 0x7f && !is_credits
+            && base_addr.wrapping_add(y_start) == 0xc39e
+            && bus.wram[0x1c3a5..0x1c3aa] == [0xca, 8, 6, 7, 0x13];
+        let Some(translated) = drill.then(|| map.get("GO... {DRILL}")).flatten()
+            .or_else(|| cabin.then(|| map.get("PRINCESS {NAME} {IS STILL}")).flatten())
+            .or_else(|| variant.as_ref().and_then(|k| map.get(k)))
             .or_else(|| continuation.as_ref().and_then(|k| map.get(k)))
             .or_else(|| map.get(&key)) else { return false; };
         if is_credits {
@@ -1016,6 +1181,12 @@ impl LocalizationEngine {
                     indent = 16;
                 }
             }
+            let named = self.ship_line(&key, translated, &bus.wram[0x2b48..0x2b50]);
+            let translated = named.as_deref().unwrap_or(translated);
+            // Normalization strips the space before an embedded name.
+            let spaced = (term_byte == 0xf4 && raw.last() == Some(&0xef)
+                && !translated.ends_with(' ')).then(|| format!("{translated} "));
+            let translated = spaced.as_deref().unwrap_or(translated);
             if !render_vwf_cyrillic_to_wram(bus, translated, indent) {
                 return false;
             }
@@ -1166,6 +1337,35 @@ fn choice_terminator(tail: &[u8]) -> bool {
         }
     }
 }
+
+fn save_chapter_title(first: u16, second: u16, uk: bool) -> Option<&'static str> {
+    // Short captions in the order of the DeJap save-title table at EE:34A8.
+    const TITLES: [(&str, &str); 26] = [
+        ("Начало", "Початок"), ("Легенда", "Легенда"),
+        ("Кэмпбелл", "Кемпбелл"), ("Сожаления", "Жаль"),
+        ("Император", "Імператор"), ("Это не сон", "Це не сон"),
+        ("Легенда драконов", "Легенда драконів"), ("Война в небе", "Війна в небі"),
+        ("Лагуна Махал", "Лагуна Махал"), ("Радужный мост", "Райдужний міст"),
+        ("Левиафан", "Левіафан"), ("Шпионаж", "Шпигунство"),
+        ("Годранд", "Ґодранд"), ("Зло Гаруды", "Зло Ґаруди"),
+        ("Горячие пески", "Гарячі піски"), ("Ёрмунганд", "Йормунґанд"),
+        ("Новая эра", "Нова ера"), ("Земля обета", "Земля обітована"),
+        ("Прощание", "Прощання"), ("Небо печали", "Небо смутку"),
+        ("Бахамут", "Бахамут"), ("Финал", "Фінал"),
+        ("Крушение", "Крах"), ("На родину", "На батьківщину"),
+        ("Странник", "Мандрівник"), ("Александр", "Александр"),
+    ];
+    let digit = |w: u16| (0x28af..=0x28b8).contains(&w).then(|| usize::from(w - 0x28af));
+    let number = match (first, second) {
+        (0, b) => digit(b)?,
+        (a, 0) => digit(a)?,
+        (a, b) => digit(a)? * 10 + digit(b)?,
+    };
+    let &(ru, ua) = TITLES.get(number.checked_sub(1)?)?;
+    Some(if uk { ua } else { ru })
+}
+
+const DRAGON_NAMES: [&str; 7] = ["SALAMAND", "GELDRAG", "TH HAWK", "MOLTEN", "HYDRA", "MUNIMUNI", "BABY"];
 
 fn line_indent(raw: &[u8]) -> usize {
     // With one space the animated arrow reaches the first pixel of tile 2.
@@ -1428,6 +1628,12 @@ fn casters_and_dragons_have_distinct_name_layouts() {
     }
     loc.prepare_battle_tiles(&mut ppu);
     assert_eq!(ppu.labels[0x100a].unwrap().1,cyrillic_glyph_8x8('р'));
+    ppu.vram[0x5801..0x5811].fill(0x22ef);
+    for (i,c) in "FIRE".chars().enumerate() {
+        ppu.vram[0x5801+i]=0x2200|u16::from(crate::names::encode(c).unwrap());
+    }
+    loc.prepare_battle_tiles(&mut ppu);
+    assert_eq!(ppu.labels[0x1001].unwrap().1,cyrillic_glyph_8x8('F'));
 }
 
 #[test]
@@ -1510,6 +1716,7 @@ fn arena_description_requires_the_complete_tilemap() {
     rom[HIROM_HEADER_OFFSET..HIROM_HEADER_OFFSET+14].copy_from_slice(b"Bahamut Lagoon");
     rom[HIROM_HEADER_OFFSET+0x15]=0x31;
     rom[0x2000..0x200b].copy_from_slice(&[0xbe,0xc1,0xca,0xbd,0xef,0xc5,0xb9,0xbf,0xc1,0xbb,0xff]);
+    rom[0x88b7..0x88c8].copy_from_slice(&[0xc1,0xd6,0x0b,0x0b,0xef,1,0x11,4,0x26,0x0a,0xef,0x13,7,8,0x12,0xa6,0xfc]);
     let mut bus=SnesBus::new(RomImage::from_bytes(rom).unwrap());
     bus.ppu.bgmode=10;
     bus.ppu.obsel=0x63;
@@ -1520,6 +1727,7 @@ fn arena_description_requires_the_complete_tilemap() {
     }
     let mut loc=LocalizationEngine::new();
     loc.add_pair("FIRE MAGIC","Тест","Зразок");
+    loc.add_pair("I'LL BREAK THIS...", "Тест", "Проба");
     let mut rendered=Vec::new();
     for language in [LocLanguage::RussianRwe,LocLanguage::UkrainianRwe] {
         loc.lang=language;
@@ -1533,4 +1741,96 @@ fn arena_description_requires_the_complete_tilemap() {
     loc.prepare_battle_tiles(&mut bus.ppu);
     loc.arena_description(&mut bus);
     assert!(bus.ppu.labels.iter().all(Option::is_none));
+    bus.wram[0x5e..0x61].copy_from_slice(&[0xb7,0x88,0xdd]);
+    for x in 0..30 {
+        bus.ppu.vram[0x4461+x]=0x2098+x as u16*2;
+        bus.ppu.vram[0x4481+x]=0x2099+x as u16*2;
+    }
+    loc.arena_description(&mut bus);
+    assert_eq!(bus.ppu.labels.iter().flatten().count(),60);
+    bus.ppu.vram[0x449e]=0;
+    loc.prepare_battle_tiles(&mut bus.ppu);
+    loc.arena_description(&mut bus);
+    assert!(bus.ppu.labels.iter().all(Option::is_none));
+}
+
+#[test]
+fn ship_name_uses_player_spelling_in_both_languages() {
+    let mut loc = LocalizationEngine::new();
+    loc.add_pair("TEST {SHIP}", "Корабль {SHIP}", "Корабель {SHIP}");
+    loc.add_pair("TEST", "Фаренгейта", "Фаренгейта");
+    let encode = |s: &str| s.chars().map(|c| crate::names::encode(c).unwrap()).collect::<Vec<_>>();
+    for lang in [LocLanguage::RussianRwe, LocLanguage::UkrainianRwe] {
+        loc.lang = lang;
+        let map = if lang == LocLanguage::RussianRwe { &loc.ru_map } else { &loc.uk_map };
+        for (key, text) in map.iter().filter(|(_, t)| t.contains("Фаренгейт")) {
+            assert!(loc.ship_line(key, text, &encode("FARENEIT")).is_none());
+            let line = loc.ship_line(key, text, &encode("Луна")).unwrap();
+            assert!(line.contains("Луна") && !line.contains("{SHIP}"), "{key}: {line}");
+            for ending in ["а", "е", "і", "ом"] {
+                assert!(!line.contains(&format!("Луна{ending}")), "{key}: {line}");
+            }
+        }
+        assert_eq!(loc.ship_line("FARENHEIT!!", "Фаренгейт!", &encode("FIRE")).unwrap(), "FIRE!");
+    }
+}
+
+#[test]
+fn short_save_titles_fit_the_slot() {
+    for n in 1..=26 {
+        let first = if n < 10 { 0x28af + n } else { 0x28af + n / 10 };
+        let second = if n < 10 { 0 } else { 0x28af + n % 10 };
+        for uk in [false, true] {
+            assert!(save_chapter_title(first, second, uk).unwrap().chars().count() <= 16);
+        }
+    }
+    assert_eq!(save_chapter_title(0x28b1, 0, true), Some("Легенда"));
+    assert_eq!(save_chapter_title(0, 0, false), None);
+    assert_eq!(save_chapter_title(0x28b8, 0x28b8, true), None);
+}
+
+#[test]
+fn shop_captions_preserve_prices_and_cursor() {
+    let mut loc = LocalizationEngine::new();
+    loc.load_battle_json_str(r#"{"LONG":["Меч","Меч"]}"#);
+    let mut ppu = crate::ppu::Ppu::new();
+    ppu.bgmode = 9;
+    ppu.obsel = 3;
+    ppu.write_reg(0x2108, 0x50);
+    ppu.write_reg(0x2109, 0x48);
+    ppu.vram[0x4864..0x4866].copy_from_slice(&[0x2034, 0x205e]);
+    ppu.vram[0x48a4..0x48a6].copy_from_slice(&[0x205e, 0x2070]);
+    ppu.vram[0x49a4..0x49a8].copy_from_slice(&[0x20c4, 0x20c7, 0x20c6, 0x20bf]);
+    ppu.vram[0x49ad..0x49b1].copy_from_slice(&[0x20b0, 0x20af, 0x20af, 0x20af]);
+    for language in [LocLanguage::RussianRwe, LocLanguage::UkrainianRwe] {
+        loc.lang = language;
+        loc.prepare_battle_tiles(&mut ppu);
+        assert!(ppu.labels[0x63].is_none());
+        assert_eq!(ppu.labels[0x64].unwrap().1, cyrillic_glyph_8x8('К'));
+        assert!(ppu.labels[0x1a4].is_some());
+        assert!(ppu.labels[0x1ac..0x1b1].iter().all(Option::is_none));
+    }
+}
+
+#[test]
+fn equipment_panel_is_not_a_save_slot() {
+    let mut loc = LocalizationEngine::new();
+    let mut ppu = crate::ppu::Ppu::new();
+    ppu.bgmode = 9;
+    ppu.obsel = 3;
+    ppu.write_reg(0x2107, 0x38);
+    ppu.write_reg(0x2108, 0x50);
+    ppu.write_reg(0x2109, 0x48);
+    ppu.write_reg(0x210b, 0x10);
+    assert!(ppu.save_maps());
+    ppu.vram[0x5271..0x5275].copy_from_slice(&[0x283c,0x285e,0x283a,0x2836]);
+    ppu.vram[0x5278..0x527a].copy_from_slice(&[0x20b3,0x20b8]);
+    ppu.vram[0x527c..0x527e].copy_from_slice(&[0x24b4,0x24b7]);
+    for language in [LocLanguage::RussianRwe, LocLanguage::UkrainianRwe] {
+        loc.lang = language;
+        loc.prepare_battle_tiles(&mut ppu);
+        assert_eq!(ppu.labels[0xa71].unwrap().1, cyrillic_glyph_8x8('А'));
+        assert!(ppu.labels[0xa78..0xa7e].iter().all(Option::is_none));
+        assert!(ppu.labels[0xab1].is_some());
+    }
 }
