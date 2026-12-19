@@ -5,3 +5,6 @@ edition.workspace = true
 
 [dependencies]
 bl-runtime = { path = "../bl-runtime" }
+
+[features]
+portable = ["bl-runtime/portable"]

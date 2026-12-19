@@ -20,6 +20,12 @@ pub struct LocalizationEngine {
     pub seen_strings: Vec<String>,
 }
 
+fn pack_get<'a, V>(map: &'a HashMap<String,V>, key: &str) -> Option<&'a V> {
+    use sha2::{Digest, Sha256};
+    if map.is_empty() { return None; }
+    map.get(key).or_else(|| map.get(&format!("ID:{:X}", Sha256::digest(key.as_bytes()))))
+}
+
 impl Default for LocalizationEngine {
     fn default() -> Self {
         Self::new()
@@ -64,8 +70,8 @@ impl LocalizationEngine {
     pub fn lookup(&self, key: &str) -> Option<&str> {
         match self.lang {
             LocLanguage::Off => None,
-            LocLanguage::RussianRwe => self.ru_map.get(key).map(String::as_str),
-            LocLanguage::UkrainianRwe => self.uk_map.get(key).map(String::as_str),
+            LocLanguage::RussianRwe => pack_get(&self.ru_map, key).map(String::as_str),
+            LocLanguage::UkrainianRwe => pack_get(&self.uk_map, key).map(String::as_str),
         }
     }
 
@@ -207,7 +213,7 @@ impl LocalizationEngine {
             LocLanguage::UkrainianRwe => 1,
             LocLanguage::Off => return None,
         };
-        self.battle.get(key).map(|pair| pair[lang].as_str())
+        pack_get(&self.battle, key).map(|pair| pair[lang].as_str())
     }
 
     /// Arena help text uses a separate ROM pointer and two interleaved rows.
@@ -964,7 +970,7 @@ impl LocalizationEngine {
         if self.dump_strings && !self.seen_strings.contains(&key) { self.seen_strings.push(key.clone()); }
         let map = if self.lang==LocLanguage::RussianRwe {&self.ru_map} else {&self.uk_map};
         let battle = if bank == 0x7e {None} else {self.battle_label(&key)};
-        let Some(text)=battle.or_else(||map.get(&key).map(String::as_str)) else {return;};
+        let Some(text)=battle.or_else(||pack_get(&map, &key).map(String::as_str)) else {return;};
         let glyphs: Vec<_>=text.chars().map(cyrillic_glyph_8x8).collect();
         let width = glyphs.len()*8;
         let cell_width = raw.len()*12;
@@ -1163,11 +1169,11 @@ impl LocalizationEngine {
         let drill = key == "GO..." && bank == 0x7f && !is_credits
             && base_addr.wrapping_add(y_start) == 0xc39e
             && bus.wram[0x1c3a5..0x1c3aa] == [0xca, 8, 6, 7, 0x13];
-        let Some(translated) = drill.then(|| map.get("GO... {DRILL}")).flatten()
-            .or_else(|| cabin.then(|| map.get("PRINCESS {NAME} {IS STILL}")).flatten())
-            .or_else(|| variant.as_ref().and_then(|k| map.get(k)))
-            .or_else(|| continuation.as_ref().and_then(|k| map.get(k)))
-            .or_else(|| map.get(&key)) else { return false; };
+        let Some(translated) = drill.then(|| pack_get(&map, "GO... {DRILL}")).flatten()
+            .or_else(|| cabin.then(|| pack_get(&map, "PRINCESS {NAME} {IS STILL}")).flatten())
+            .or_else(|| variant.as_ref().and_then(|k| pack_get(&map, k)))
+            .or_else(|| continuation.as_ref().and_then(|k| pack_get(&map, k)))
+            .or_else(|| pack_get(&map, &key)) else { return false; };
         if is_credits {
             render_credits_cyrillic_to_wram(bus, translated);
         } else {

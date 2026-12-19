@@ -1,6 +1,23 @@
 use crate::dsp::SnesDsp;
 
 /// Standard 64-byte SNES SPC700 IPL Boot ROM ($FFC0..$FFFF).
+#[cfg(feature = "portable")]
+static LOCAL_IPL: std::sync::OnceLock<[u8; 64]> = std::sync::OnceLock::new();
+
+#[cfg(feature = "portable")]
+pub fn load_ipl() -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    let path = std::env::var_os("BL_SPC700_IPL").map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::env::current_exe().unwrap().with_file_name("spc700-ipl.bin"));
+    let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if bytes.len() != 64 || format!("{:x}", Sha256::digest(&bytes)) != "c95f88b299030d5afa55b1031e2b5ef2dff650c4b4e6bb6f8b1359436521278f" {
+        return Err("Invalid SPC700 IPL".into());
+    }
+    LOCAL_IPL.get_or_init(|| bytes.try_into().unwrap());
+    Ok(())
+}
+
+#[cfg(not(feature = "portable"))]
 const IPL_ROM: &[u8; 64] = include_bytes!(concat!(env!("OUT_DIR"), "/spc700-ipl.bin"));
 
 const PSW_N: u8 = 0x80;
@@ -150,7 +167,13 @@ impl Spc700 {
                 self.timers[idx].counter = 0;
                 v
             }
-            0xFFC0..=0xFFFF if self.ipl_enabled => IPL_ROM[(addr - 0xFFC0) as usize],
+            0xFFC0..=0xFFFF if self.ipl_enabled => {
+                #[cfg(feature = "portable")]
+                let ipl = LOCAL_IPL.get().expect("SPC700 IPL not initialized");
+                #[cfg(not(feature = "portable"))]
+                let ipl = IPL_ROM;
+                ipl[(addr - 0xFFC0) as usize]
+            },
             _ => self.aram[addr as usize],
         }
     }

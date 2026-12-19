@@ -1,6 +1,6 @@
 # Optional local language packs
 
-The Windows port includes its own English, Russian and Ukrainian interface and several basic in-game labels. The game script, fan-patch script and translated dialogue tables are not distributed. Unmatched dialogue falls back to the user's game image.
+The [portable packs](../../portable/assets/locales) contain Russian and Ukrainian translations. Copy all three JSON files into assets/locales beside the EXE. Keys use ID: followed by the uppercase SHA-256 hex digest of the normalized uppercase UTF-8 lookup key. Plain local keys are also supported and take priority. Unmatched dialogue falls back to the supplied image.
 
 To use a compatible pack that you are authorized to use, put its UTF-8 JSON files in `assets/locales/` next to `BahamutLagoonRWE.exe`, then restart. The current working directory is also checked; files beside the executable take precedence. No Python installation or new build is required.
 

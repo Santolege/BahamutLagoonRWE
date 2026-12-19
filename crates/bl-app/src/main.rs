@@ -66,6 +66,11 @@ const BTN_L: u16 = 1 << 5;
 const BTN_R: u16 = 1 << 4;
 
 fn main() {
+    #[cfg(feature = "portable")]
+    if let Err(e) = bl_runtime::spc700::load_ipl() {
+        eprintln!("Supply your own spc700-ipl.bin beside this executable. {e}");
+        std::process::exit(2);
+    }
     let args: Vec<String> = env::args().collect();
     let mut rom_path = PathBuf::from(r"bahamut_lagoon.sfc");
     let mut sram_path = PathBuf::from("bahamut_lagoon.srm");

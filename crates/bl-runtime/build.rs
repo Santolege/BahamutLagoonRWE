@@ -2,6 +2,7 @@ use sha2::{Digest, Sha256};
 use std::{env, fs, path::PathBuf};
 
 fn main() {
+    if cfg!(feature = "portable") { return; }
     println!("cargo:rerun-if-env-changed=BL_SPC700_IPL");
     let path = PathBuf::from(env::var_os("BL_SPC700_IPL").expect(
         "Supply a lawfully obtained SPC700 IPL: build.ps1 -RomPath <ROM> -IplPath <IPL>, or set BL_SPC700_IPL for Cargo.",
