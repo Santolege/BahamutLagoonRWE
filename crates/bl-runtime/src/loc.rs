@@ -46,18 +46,20 @@ impl LocalizationEngine {
         for (name, ru) in [("ru_draft.json", true), ("uk_draft.json", false)] {
             for path in Self::locale_candidates(name) { eng.load_json_overrides(&path, ru); }
         }
-        eng.seed_builtin_translations();
         for (name, ru) in [("ru_rwe.json", true), ("uk_rwe.json", false)] {
             for path in Self::locale_candidates(name) { eng.load_json_overrides(&path, ru); }
         }
         for path in Self::locale_candidates("battle_rwe.json") {
             if let Ok(text) = fs::read_to_string(path) { eng.load_battle_json_str(&text); }
         }
+        eng.seed_builtin_translations();
         eng
     }
 
     fn locale_candidates(file: &str) -> Vec<std::path::PathBuf> {
         let mut out = vec![Path::new("assets/locales").join(file)];
+        #[cfg(test)]
+        out.insert(0, Path::new(env!("CARGO_MANIFEST_DIR")).join("../../portable/assets/locales").join(file));
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
                 out.push(dir.join("assets/locales").join(file));
@@ -65,6 +67,19 @@ impl LocalizationEngine {
             }
         }
         out
+    }
+
+    fn dialogue_name<'a>(&'a self, slot: u8, name: &'a str) -> &'a str {
+        match (slot, name, self.lang) {
+            (_, _, LocLanguage::Off) => name,
+            (0, "BYU" | "BYUU", LocLanguage::RussianRwe) => "Бью",
+            (0, "BYU" | "BYUU", LocLanguage::UkrainianRwe) => "Б'ю",
+            (1, "YOYO", _) => "Йойо",
+            (2..=8, _, _) if DRAGON_NAMES[usize::from(slot - 2)] == name => {
+                self.lookup(name).unwrap_or(name)
+            }
+            _ => name,
+        }
     }
 
     pub fn lookup(&self, key: &str) -> Option<&str> {
@@ -117,8 +132,8 @@ impl LocalizationEngine {
 
     fn add_pair(&mut self, en: &str, ru: &str, uk: &str) {
         let key = en.trim().to_uppercase();
-        self.ru_map.insert(key.clone(), ru.to_string());
-        self.uk_map.insert(key, uk.to_string());
+        if pack_get(&self.ru_map, &key).is_none() { self.ru_map.insert(key.clone(), ru.to_string()); }
+        if pack_get(&self.uk_map, &key).is_none() { self.uk_map.insert(key, uk.to_string()); }
     }
 
     fn seed_builtin_translations(&mut self) {
@@ -127,11 +142,11 @@ impl LocalizationEngine {
         self.add_pair("PRODUCER", "ПРОДЮСЕР", "ПРОДЮСЕР");
         self.add_pair("EXECUTIVE PRODUCER", "ИСПОЛНИТЕЛЬНЫЙ ПРОДЮСЕР", "ВИКОНАВЧИЙ ПРОДЮСЕР");
         self.add_pair("MAIN PROGRAMMER", "ГЛАВНЫЙ ПРОГРАММИСТ", "ГОЛОВНИЙ ПРОГРАМІСТ");
-        self.add_pair("STORY EVENT PLANNER", "СЦЕНАРИЙ И СОБЫТИЯ", "СЦЕНАРІЙ ТА ПОДІЇ");
-        self.add_pair("SIMULATION PLANNER", "РУКОВОДИТЕЛЬ СИМУЛЯЦИИ", "КЕРІВНИК СИМУЛЯЦІЇ");
+        self.add_pair("STORY EVENT PLANNER", "ПОСТАНОВКА СЮЖЕТНЫХ СЦЕН", "ПОСТАНОВКА СЮЖЕТНИХ СЦЕН");
+        self.add_pair("SIMULATION PLANNER", "ДИЗАЙН ТАКТИЧЕСКОЙ ЧАСТИ", "ДИЗАЙН ТАКТИЧНОЇ ЧАСТИНИ");
         self.add_pair("SIMULATION DIRECTOR", "РУКОВОДИТЕЛЬ СИМУЛЯЦИИ", "КЕРІВНИК СИМУЛЯЦІЇ");
         self.add_pair("EFFECT PROGRAMMER", "ПРОГРАММИСТ ЭФФЕКТОВ", "ПРОГРАМІСТ ЕФЕКТІВ");
-        self.add_pair("FIELD PLANNER", "ДИЗАЙН КАРТ И ПОЛЯ", "ДИЗАЙН МАП ТА ПОЛЯ");
+        self.add_pair("FIELD PLANNER", "ДИЗАЙН ЛОКАЦИЙ", "ДИЗАЙН ЛОКАЦІЙ");
         self.add_pair("FIELD PROGRAM", "ПРОГРАММИРОВАНИЕ ПОЛЯ", "ПРОГРАМУВАННЯ ПОЛЯ");
         self.add_pair("BATTLE PLANNER", "ДИЗАЙН БОЕВОЙ СИСТЕМЫ", "ДИЗАЙН БОЙОВОЇ СИСТЕМИ");
         self.add_pair("BATTLE PROGRAMMER", "ПРОГРАММИСТ БОЁВ", "ПРОГРАМІСТ БОЇВ");
@@ -143,7 +158,7 @@ impl LocalizationEngine {
         self.add_pair("ART DIRECTOR", "АРТ-ДИРЕКТОР", "АРТ-ДИРЕКТОР");
         self.add_pair("MUSIC", "КОМПОЗИТОР", "КОМПОЗИТОР");
         self.add_pair("MUSIC COMPOSER", "КОМПОЗИТОР", "КОМПОЗИТОР");
-        self.add_pair("SOUND PROGRAMMER", "ЗВУКОВОЙ ПРОГРАММИСТ", "ЗВУКОВИЙ ПРОГРАМІСТ");
+        self.add_pair("SOUND PROGRAMMER", "ПРОГРАММИСТ ЗВУКА", "ПРОГРАМІСТ ЗВУКУ");
         self.add_pair("SOUND EFFECT", "ЗВУКОВЫЕ ЭФФЕКТЫ", "ЗВУКОВІ ЕФЕКТИ");
         self.add_pair("SOUND EFFECTS", "ЗВУКОВЫЕ ЭФФЕКТЫ", "ЗВУКОВІ ЕФЕКТИ");
         self.add_pair("SCENARIO", "СЦЕНАРИЙ", "СЦЕНАРІЙ");
@@ -270,12 +285,64 @@ impl LocalizationEngine {
     /// instead of passing through the dialogue font. Match only the game's
     /// font banks and leave map graphics, borders, icons and digits intact.
     pub fn prepare_battle_tiles(&self, ppu: &mut crate::ppu::Ppu) {
+        self.prepare_battle_tiles_with_names(ppu, &[]);
+    }
+
+    fn dragon_status_label<'a>(&'a self, name: &'a str, slots: &[u8]) -> &'a str {
+        if !DRAGON_NAMES.contains(&name) {
+            return name;
+        }
+        // The status row contains no slot ID. Preserve the spelling if any
+        // player-assigned name collides with another dragon's default.
+        for (raw, default) in slots.chunks_exact(8).zip(DRAGON_NAMES) {
+            if default != name && crate::names::decode(raw).as_deref().map(str::trim) == Some(name) {
+                return name;
+            }
+        }
+        self.battle_label(name).or_else(|| self.lookup(name)).unwrap_or(name)
+    }
+
+    // Compare only character fields, never item, spell or class labels.
+    // The menu can show only seven cells of an eight-byte name.
+    fn custom_party_name(field: &[u8], slots: &[u8]) -> Option<String> {
+        let width = field.len().max(7);
+        let field = &field[..field.iter().position(|&c| c >= 0xf0).unwrap_or(field.len())];
+        let visible = field.iter().rposition(|&c| c != 0xef)? + 1;
+        let text = field.get(..visible)?;
+        let mut candidate = None;
+        for (index, slot) in slots.chunks_exact(8).take(2).enumerate() {
+            let end = slot.iter().position(|&c| c >= 0xf0).unwrap_or(8);
+            let shown = &slot[..end.min(width)];
+            let used = shown.iter().rposition(|&c| c != 0xef).map_or(0, |i| i + 1);
+            if text != &shown[..used] { continue; }
+            let Some(name) = crate::names::decode(slot) else { continue };
+            let name = name.trim_end();
+            if !matches!((index, name), (0, "BYU" | "BYUU") | (1, "YOYO")) {
+                // Without a slot ID only the visible prefix is reliable on a tie.
+                if candidate.as_deref().is_some_and(|prev| prev != name) {
+                    return crate::names::decode(text);
+                }
+                candidate = Some(name.to_owned());
+            }
+        }
+        candidate
+    }
+
+    pub(crate) fn prepare_battle_tiles_with_names(&self, ppu: &mut crate::ppu::Ppu, names: &[u8]) {
+        let dragon_slots = names.get(16..).unwrap_or_default();
         ppu.phase_ink.clear();
         let menus=ppu.squad_maps();
         // Shop equipment and save slots share the BG bases. The attack
         // header identifies the right-hand equipment panel.
         let stats = menus && ppu.vram[0x5271..0x5275] == [0x283c,0x285e,0x283a,0x2836];
-        let slots = ppu.bgmode==9 && menus && !stats && ppu.save_maps();
+        // The item target list shares the save screen's BG bases. Each party
+        // member has LV at column 26 and HP two rows lower at column 19.
+        let targets = menus && (0..4).any(|member| {
+            let lv = 0x503a + member * 6 * 32;
+            ppu.vram[lv..lv+2] == [0x28c4, 0x28ce]
+                && ppu.vram[lv+57..lv+59] == [0x28c0, 0x28c8]
+        });
+        let slots = ppu.bgmode==9 && menus && !stats && !targets && ppu.save_maps();
         let labels = &mut ppu.labels;
         let arena=ppu.bgmode==10 && ppu.obsel==0x63;
         if self.lang == LocLanguage::Off || (!arena && (ppu.bgmode!=9 || ppu.obsel!=3)) {
@@ -347,7 +414,8 @@ impl LocalizationEngine {
                 }
                 let mut paint=|x:usize,n:usize,text:&str| {
                     let chars:Vec<_>=text.chars().map(cyrillic_glyph_8x8).collect();
-                    let margin=if arena && n==2 {2} else if attr==0x22 && n>=7 {4} else {0};
+                    let before_level = n == 7 && row.get(x+7..x+9) == Some(&[0x28c4,0x28ce]);
+                    let margin=if arena && n==2 {2} else if before_level || (attr==0x22 && n>=7) {4} else {0};
                     let pad=if arena && x>=2 && row[x-2..x]==[0x3803,0x3812] {3}
                         else if row[x]>>8==0x23 && n>=4 {3}
                         else if attr==0x22 && matches!(x,3|18) && n>=7 {2}
@@ -521,6 +589,12 @@ impl LocalizationEngine {
                     if base == 0x4800 && row[26..28] == [0x28c4,0x28ce] && row[11] >> 8 == 0x20 {
                         for (x,n) in [(11,7),(18,8)] {
                             let bytes: Vec<_> = row[x..x+n].iter().take_while(|w| **w >> 8 == 0x20).map(|w| *w as u8).collect();
+                            if x == 11 {
+                                if let Some(name) = Self::custom_party_name(&bytes, names) {
+                                    paint(x,n,&name);
+                                    continue;
+                                }
+                            }
                             if let Some(label) = self.battle_label(decode_vwf_line(&bytes).trim()) {
                                 paint(x,n,&format!("{label} "));
                             } else if x == 11 {
@@ -590,11 +664,14 @@ impl LocalizationEngine {
                             if !stat.is_empty() {paint(x,2,stat);x+=2;continue;}
                         }
                         // A custom name occupies the seven slots before LV.
-                        if x+9<=32 && row[x+7..x+9]==[0x28c4,0x28ce]
-                            && row[x..x+7].iter().any(|w|matches!(*w,0x2040..=0x2089)) {
+                        if x+9<=32 && row[x+7..x+9]==[0x28c4,0x28ce] {
                             let name:Vec<_>=row[x..x+7].iter().take_while(|w|**w>>8==0x20)
                                 .map(|w|*w as u8).collect();
-                            if let Some(label)=crate::names::decode(&name) {
+                            if let Some(label)=Self::custom_party_name(&name,names).or_else(|| {
+                                if name.iter().any(|b| (0x40..=0x89).contains(b)) {
+                                    crate::names::decode(&name)
+                                } else { None }
+                            }) {
                                 paint(x,7,&label);
                                 x+=7;
                                 continue;
@@ -662,6 +739,12 @@ impl LocalizationEngine {
                         } else if row[16]>>8==0x20 {
                             let raw:Vec<_>=row[16..].iter().take_while(|w| **w>>8==0x20).map(|w|*w as u8).collect();
                             let n=if row[23]==0x28c4 {7} else {raw.len()};
+                            if row[23..25]==[0x28c4,0x28ce] {
+                                if let Some(name)=Self::custom_party_name(&raw,names) {
+                                    paint(16,n,&name);
+                                    continue;
+                                }
+                            }
                             if let Some(label)=self.battle_label(decode_vwf_line(&raw).trim()) {
                                 paint(16,n,label);
                             } else if n==7 {
@@ -681,11 +764,13 @@ impl LocalizationEngine {
                         let raw:Vec<_>=row[x..x+n].iter().map(|w|*w as u8).collect();
                         if single_name {
                             if let Some(name) = crate::names::decode(&raw) {
-                                let name = name.trim();
-                                if !DRAGON_NAMES.contains(&name) {
-                                    paint(x, n, name);
-                                    continue;
-                                }
+                                paint(x, n, self.dragon_status_label(name.trim(), dragon_slots));
+                                continue;
+                            }
+                        } else if x==1 {
+                            if let Some(name)=Self::custom_party_name(&raw,names) {
+                                paint(x,n,&name);
+                                continue;
                             }
                         }
                         if let Some(label)=self.battle_label(decode_vwf_line(&raw).trim()) {
@@ -830,17 +915,14 @@ impl LocalizationEngine {
             let decoded = decode_script_line(dialogue);
             if let Some(prefix) = dialogue.strip_suffix(&[0xef,0xbd,0xd0,0xc8,0xef,0xcd,0xc8,0xa6]) {
                 // A chosen name such as FIRE must not be translated as a spell.
-                let dragon = bus.wram[0x2b10..0x2b48].chunks_exact(8).zip(DRAGON_NAMES).find(|(slot, _)| {
+                let dragon_slots = &bus.wram[0x2b10..0x2b48];
+                let dragon = dragon_slots.chunks_exact(8).zip(DRAGON_NAMES).find(|(slot, _)| {
                     let end=slot.iter().position(|&b| b>=0xf0).unwrap_or(8);
                     end>0 && &slot[..end]==prefix
                 });
-                if let Some((slot, default)) = dragon {
+                if let Some((slot, _)) = dragon {
                     let custom=crate::names::decode(slot)?;
-                    let display = if custom == default {
-                        self.battle_label(default).or_else(|| self.lookup(default)).unwrap_or(&custom)
-                    } else {
-                        &custom
-                    };
+                    let display = self.dragon_status_label(&custom, dragon_slots);
                     let exp=if self.lang==LocLanguage::UkrainianRwe {"досвід"} else {"опыт"};
                     return Some((format!("{display} +{exp}"),lo,hi));
                 }
@@ -970,7 +1052,7 @@ impl LocalizationEngine {
         if self.dump_strings && !self.seen_strings.contains(&key) { self.seen_strings.push(key.clone()); }
         let map = if self.lang==LocLanguage::RussianRwe {&self.ru_map} else {&self.uk_map};
         let battle = if bank == 0x7e {None} else {self.battle_label(&key)};
-        let Some(text)=battle.or_else(||pack_get(&map, &key).map(String::as_str)) else {return;};
+        let Some(text)=battle.or_else(||pack_get(map, &key).map(String::as_str)) else {return;};
         let glyphs: Vec<_>=text.chars().map(cyrillic_glyph_8x8).collect();
         let width = glyphs.len()*8;
         let cell_width = raw.len()*12;
@@ -1064,12 +1146,7 @@ impl LocalizationEngine {
             if slot < 10 {
                 let pos = 0x2b00 + slot as usize * 8;
                 if let Some(name) = crate::names::decode(&bus.wram[pos..pos+8]) {
-                    let display = match (name.as_str(), self.lang) {
-                        ("BYU" | "BYUU", LocLanguage::RussianRwe) => "Бью",
-                        ("BYU" | "BYUU", LocLanguage::UkrainianRwe) => "Б'ю",
-                        ("YOYO", _) => "Йойо",
-                        _ => &name,
-                    };
+                    let display = self.dialogue_name(slot, &name);
                     // Render a name and its punctuation in the same proportional
                     // run. Otherwise the native cursor rounds up to a full tile.
                     let after = cur_y.wrapping_add(2);
@@ -1080,7 +1157,7 @@ impl LocalizationEngine {
                             let pos = after.wrapping_add(i);
                             let code = bus.read(bank, base_addr.wrapping_add(pos));
                             if code >= 0xf0 {
-                                let decoded = decode_vwf_line(&suffix);
+                                let decoded = decode_script_line(&suffix);
                                 let key = decoded.split_whitespace().collect::<Vec<_>>()
                                     .join(" ").replace(", ",",").to_uppercase();
                                 let punctuation = key.chars().all(|c| ".,:!?".contains(c));
@@ -1169,11 +1246,36 @@ impl LocalizationEngine {
         let drill = key == "GO..." && bank == 0x7f && !is_credits
             && base_addr.wrapping_add(y_start) == 0xc39e
             && bus.wram[0x1c3a5..0x1c3aa] == [0xca, 8, 6, 7, 0x13];
-        let Some(translated) = drill.then(|| pack_get(&map, "GO... {DRILL}")).flatten()
-            .or_else(|| cabin.then(|| pack_get(&map, "PRINCESS {NAME} {IS STILL}")).flatten())
-            .or_else(|| variant.as_ref().and_then(|k| pack_get(&map, k)))
-            .or_else(|| continuation.as_ref().and_then(|k| pack_get(&map, k)))
-            .or_else(|| pack_get(&map, &key)) else { return false; };
+        // Sendack addresses the princess directly before "How are you?".
+        // The other three uses finish questions about her.
+        let followed_by = |phrase: &str| !is_credits && term_byte == 0xfe
+            && matches!(bank, 0x7e | 0x7f) && {
+                let offset = usize::from(bank - 0x7e) * 0x10000
+                    + usize::from(base_addr.wrapping_add(cur_y));
+                bus.wram.get(offset + 1..offset + 1 + phrase.len())
+                    .is_some_and(|line| decode_script_line(line).eq_ignore_ascii_case(phrase))
+            };
+        let greeting = key == "PRINCESS?" && followed_by("How are you?");
+        let summons = key == "KING DRAGONS!!" && followed_by("Join your forces.");
+        // Jeanne addresses the commander. The same line also occurs in a list.
+        let address = key == "COMMANDER." && !is_credits && matches!(bank, 0x7e | 0x7f) && {
+            let offset = usize::from(bank - 0x7e) * 0x10000
+                + usize::from(base_addr.wrapping_add(y_start));
+            let bank_start = usize::from(bank - 0x7e) * 0x10000;
+            bus.wram[bank_start..offset].strip_suffix(&[0xfe]).is_some_and(|before| {
+                let window = &before[before.len().saturating_sub(64)..];
+                let previous = window.rsplit(|&b| b == 0 || b >= 0xf0).next().unwrap_or_default();
+                decode_script_line(previous).trim().eq_ignore_ascii_case("will serve in particular")
+            })
+        };
+        let Some(translated) = greeting.then(|| pack_get(map, "PRINCESS? {GREETING}")).flatten()
+            .or_else(|| address.then(|| pack_get(map, "COMMANDER. {ADDRESS}")).flatten())
+            .or_else(|| summons.then(|| pack_get(map, "KING DRAGONS!! {SUMMONS}")).flatten())
+            .or_else(|| drill.then(|| pack_get(map, "GO... {DRILL}")).flatten())
+            .or_else(|| cabin.then(|| pack_get(map, "PRINCESS {NAME} {IS STILL}")).flatten())
+            .or_else(|| variant.as_ref().and_then(|k| pack_get(map, k)))
+            .or_else(|| continuation.as_ref().and_then(|k| pack_get(map, k)))
+            .or_else(|| pack_get(map, &key)) else { return false; };
         if is_credits {
             render_credits_cyrillic_to_wram(bus, translated);
         } else {
@@ -1225,26 +1327,38 @@ fn decode_credits_line(raw: &[u8]) -> String {
 // The patch mixes French and English. Fold accents only for script lookup,
 // leaving name slots, menu tiles and credits in their own encodings.
 fn decode_script_line(raw: &[u8]) -> String {
-    if !raw.iter().any(|&b| matches!(b, 0x1a..=0x1d)) {
+    // Two dialogue lines have an extra AD before the line terminator.
+    // Never discard it inside a sentence or in names and menu labels.
+    let raw = raw.strip_suffix(&[0xad]).unwrap_or(raw);
+    if !raw.iter().any(|&b| matches!(b, 0x1a..=0x1f | 0x21..=0x24 | 0x2c)) {
         return decode_vwf_line(raw);
     }
-    let folded: Vec<_> = raw.iter().map(|&b| match b {
-        0x1a..=0x1c => 0x04,
-        0x1d => 0x26,
-        _ => b,
-    }).collect();
+    let mut folded = Vec::with_capacity(raw.len());
+    for &b in raw {
+        let glyph = match b {
+            0x1a..=0x1c => 0x04, // e
+            0x1d..=0x1e => 0x26, // a
+            0x1f | 0x21 => 0x14, // u
+            0x22 => 0x0e, // o
+            0x23 => 0x02, // c
+            0x24 => 0x08, // i
+            0x2c => {
+                // One printed cell for n' in don't, waitn' and Frunze n' Reeve.
+                folded.push(0x0d);
+                0xd6
+            }
+            _ => b,
+        };
+        folded.push(glyph);
+    }
     decode_vwf_line(&folded)
 }
 
 fn decode_vwf_line(raw: &[u8]) -> String {
-    // One compatible-patch row has a malformed character. Identify the row
-    // by digest and repair that byte locally without embedding the row itself.
-    if raw.len() == 24 && raw.contains(&0x9c) {
-        use sha2::{Digest, Sha256};
-        if format!("{:x}", Sha256::digest(raw)) == "3acada79788c47acda093cb2d26fcf1ecc9ebff230ba7d1ab47b3ab164d006de" {
-            let fixed: Vec<u8> = raw.iter().map(|&b| if b == 0x9c {0x26} else {b}).collect();
-            return decode_vwf_line(&fixed);
-        }
+    // The Teid departure prompt has a stray 9C in place of the second 'a'.
+    // Keep that byte unknown in unrelated text and player-defined names.
+    if raw == b"\xb9\x11\x04\xef\x13\x07\x04\xef\x0f\x11\x04\x0f\x26\x11\x9c\x13\x08\x0e\x0d\x12\xef\xc7\xc3\xa7" {
+        return "Are the preparations OK?".to_owned();
     }
     let mut s = String::with_capacity(raw.len());
     for &b in raw {
@@ -1266,6 +1380,7 @@ fn decode_vwf_line(raw: &[u8]) -> String {
             0xD6 => s.push('\''),
             0xD7 => s.push(':'),
             0xD8 => s.push_str("!!"),
+            0xD9 => s.push('%'),
             0xDC => s.push('('),
             0xDD => s.push(')'),
             0xDF => s.push('-'),
@@ -1427,12 +1542,7 @@ fn render_vwf_cyrillic_to_wram(bus: &mut SnesBus, text: &str, indent: usize) -> 
 }
 
 fn cyrillic_glyph_8x8(ch: char) -> [u8; 8] {
-    crate::font::glyph_8x8(match ch {
-        '’' | 'ʼ' | '‘' => '\'',
-        '«' | '»' | '“' | '”' => '"',
-        '…' => return [0,0,0,0,0,0,0xAA,0],
-        _ => ch,
-    })
+    crate::font::glyph_8x8(ch)
 }
 
 
@@ -1468,11 +1578,156 @@ mod spacing_tests {
     #[test]
     fn french_script_accents_use_ascii_dictionary_keys() {
         assert_eq!(decode_script_line(&[0x1a,0x1b,0x1c,0x1d]), "eeea");
+        assert_eq!(decode_script_line(&[0x1e,0x1f,0x21,0x22,0x23,0x24]), "auuoci");
+        assert_eq!(decode_script_line(&[0x03,0x0e,0x2c,0x13]), "don't");
+        assert_eq!(decode_script_line(&[0x0e,0x21]), "ou");
+        assert_eq!(decode_script_line(&[0x01,0x0e,0x26,0x13,0xad]), "boat");
+        assert!(decode_script_line(&[0x01,0xad,0x13]).is_empty());
+        assert!(decode_vwf_line(&[0x03,0x0e,0x2c,0x13]).is_empty());
         let mut loc = LocalizationEngine::new();
         for lang in [LocLanguage::RussianRwe, LocLanguage::UkrainianRwe] {
             loc.lang = lang;
-            loc.add_pair("EEEA", "Ж", "Є");
-            assert!(loc.lookup(&decode_script_line(&[0x1a,0x1b,0x1c,0x1d]).to_uppercase()).is_some());
+            for key in ["DE CREER UN EMPIRE EN AGISSANT", "VOUS ETES LES REBELLES?...",
+                        "GRAND-PERE,N'EST-CE PAS...?", "FACE A CE QUI VA ARRIVER...",
+                        "YOU DON'T HAVE THE RIGHT", "[A L'ENDROIT OU REPOSE SON",
+                        "RETOURNONS AU CHATEAU DE KANA!!", "UNE LECON."] {
+                assert!(loc.lookup(key).is_some(), "{key}");
+            }
+        }
+    }
+
+    #[test]
+    fn accented_suffix_stays_with_the_hero_name() {
+        let mut rom = vec![0; 0x20000];
+        rom[0xffd5] = 0x21;
+        let mut bus = SnesBus::new(crate::RomImage::from_bytes(rom).unwrap());
+        let mut loc = LocalizationEngine::new();
+        let mut cpu = Cpu65816::new();
+        cpu.pbr = 0xda;
+        bus.wram[0x78] = 0x7f;
+        bus.wram[0x2b00..0x2b08].copy_from_slice(&[0xba, 0xd1, 0xcd, 0xff, 0xff, 0xff, 0xff, 0xff]);
+        // Hero slot 0, followed by ",sais-tu ça?" and a line break.
+        let line = [0xf4, 0, 0xd5, 0x12, 0x26, 8, 0x12, 0xa1, 0x13, 0x14, 0xef, 0x23, 0x26, 0xa7, 0xfe];
+        bus.wram[0x10000..0x10000 + line.len()].copy_from_slice(&line);
+        for lang in [LocLanguage::RussianRwe, LocLanguage::UkrainianRwe] {
+            loc.lang = lang;
+            cpu.pc = 0x7f06;
+            cpu.y = 0;
+            bus.wram[0x95f] = 0;
+            assert!(loc.try_intercept_text_line(&mut cpu, &mut bus));
+            assert_eq!(usize::from(cpu.y), line.len() - 1);
+            assert_eq!(&bus.wram[0x10000..0x10000 + line.len()], &line);
+        }
+    }
+
+    #[test]
+    fn dialogue_names_only_translate_the_default_for_their_slot() {
+        let mut loc = LocalizationEngine::new();
+        for (lang, muni) in [(LocLanguage::RussianRwe, "Мунимуни"), (LocLanguage::UkrainianRwe, "Мунімуні")] {
+            loc.lang = lang;
+            assert_eq!(loc.dialogue_name(7, "MUNIMUNI"), muni);
+            for (i, name) in DRAGON_NAMES.iter().enumerate() {
+                assert_ne!(loc.dialogue_name(i as u8 + 2, name), *name);
+            }
+            for name in ["YOYO", "BYU", "FIRE", "Мрія", "HYDRA"] {
+                assert_eq!(loc.dialogue_name(7, name), name);
+            }
+            assert_eq!(loc.dialogue_name(0, "MUNIMUNI"), "MUNIMUNI");
+        }
+        loc.lang = LocLanguage::Off;
+        assert_eq!(loc.dialogue_name(7, "MUNIMUNI"), "MUNIMUNI");
+    }
+
+    #[test]
+    fn party_name_fields_preserve_spell_names_and_the_eighth_character() {
+        for (slot, name) in [(0, "FIRE"), (1, "ICE"), (0, "Мрія"), (1, "ABCDEFGH"), (1, "BYU")] {
+            let mut slots = [0xff; 16];
+            let mut field = [0xef; 7];
+            for (i, c) in name.chars().enumerate() {
+                let code = crate::names::encode(c).unwrap();
+                slots[slot * 8 + i] = code;
+                if i < field.len() { field[i] = code; }
+            }
+            assert_eq!(LocalizationEngine::custom_party_name(&field, &slots).as_deref(), Some(name));
+            field[0] = 0xb2;
+            assert_eq!(LocalizationEngine::custom_party_name(&field, &slots), None);
+        }
+        let byu = [0xba, 0xd1, 0xcd, 0xff, 0xff, 0xff, 0xff, 0xff];
+        assert_eq!(LocalizationEngine::custom_party_name(&byu[..3], &byu), None);
+    }
+
+    #[test]
+    fn shared_party_name_prefix_never_borrows_another_ending() {
+        for (left, right, expected) in [
+            ("ABCDEFGH", "ABCDEFGX", "ABCDEFG"),
+            ("ABCDEFGH", "ABCDEFG", "ABCDEFG"),
+            ("ABCDEFGH", "ABCDEFGH", "ABCDEFGH"),
+            ("ABCDEF A", "ABCDEF B", "ABCDEF"),
+            ("Мирослав", "Мирослав", "Мирослав"),
+            ("ЯрославА", "ЯрославБ", "Ярослав"),
+        ] {
+            for pair in [[left, right], [right, left]] {
+                let mut slots = [0xff; 16];
+                for (slot, name) in slots.chunks_exact_mut(8).zip(pair) {
+                    for (byte, c) in slot.iter_mut().zip(name.chars()) {
+                        *byte = crate::names::encode(c).unwrap();
+                    }
+                }
+                let read = |n| LocalizationEngine::custom_party_name(&slots[..n], &slots);
+                assert_eq!(read(7).as_deref(), Some(expected));
+                assert_eq!(read(8), crate::names::decode(&slots[..8]));
+            }
+        }
+    }
+
+    #[test]
+    fn dragon_status_preserves_custom_names_and_uses_full_dictionary() {
+        let mut loc = LocalizationEngine::new();
+        let mut slots = [0xff; 56];
+        for (slot, name) in slots.chunks_exact_mut(8).zip(DRAGON_NAMES) {
+            for (byte, c) in slot.iter_mut().zip(name.chars()) {
+                *byte = crate::names::encode(c).unwrap();
+            }
+        }
+        for lang in [LocLanguage::RussianRwe, LocLanguage::UkrainianRwe] {
+            loc.lang = lang;
+            for name in DRAGON_NAMES {
+                assert_eq!(loc.dragon_status_label(name, &slots), loc.lookup(name).unwrap());
+            }
+            let mut duplicate = slots;
+            duplicate.copy_within(40..48, 0);
+            assert_eq!(loc.dragon_status_label("MUNIMUNI", &duplicate), "MUNIMUNI");
+            assert_eq!(loc.dragon_status_label("FIRE", &slots), "FIRE");
+            assert_eq!(loc.dragon_status_label("Іскра", &slots), "Іскра");
+        }
+    }
+
+    #[test]
+    fn shop_ledger_and_scout_report_are_localized() {
+        let ledger = [0xef,0xc1,19,4,12,18,0xef,0xef,0xef,0xef,0xef,0xef,
+                      0xc8,17,14,15,14,17,19,8,14,13,0xef,0xb0,0xd9];
+        let key = decode_script_line(&ledger).split_whitespace().collect::<Vec<_>>().join(" ").to_uppercase();
+        assert_eq!(key, "ITEMS PROPORTION 1%");
+        assert_eq!(decode_script_line(&[0xb1, 0xd9]), "2%");
+        let mut rom = vec![0; 0x20000];
+        rom[0xffd5] = 0x21;
+        let mut bus = SnesBus::new(crate::RomImage::from_bytes(rom).unwrap());
+        let mut loc = LocalizationEngine::new();
+        let mut cpu = Cpu65816::new();
+        cpu.pbr = 0xda;
+        bus.wram[0x78] = 0x7f;
+        bus.wram[0x2b00..0x2b08].copy_from_slice(&[0xba,0xd1,0xcd,0xff,0xff,0xff,0xff,0xff]);
+        bus.wram[0x2b38..0x2b40].copy_from_slice(&[0xc5,0xcd,0xc6,0xc1,0xc5,0xcd,0xc6,0xc1]);
+        let line = [0xf4,7,0xd5,18,7,4,0xd5,7,0x26,18,0xef,11,4,5,19,0xef,14,13,0xef,0xfe];
+        for lang in [LocLanguage::RussianRwe, LocLanguage::UkrainianRwe] {
+            loc.lang = lang;
+            assert!(loc.lookup(&key).is_some());
+            bus.wram[0x10000..0x10000 + line.len()].copy_from_slice(&line);
+            cpu.pc = 0x7f06;
+            cpu.y = 0;
+            bus.wram[0x95f] = 0;
+            assert!(loc.try_intercept_text_line(&mut cpu, &mut bus));
+            assert_eq!(usize::from(cpu.y), line.len() - 1);
         }
     }
 
@@ -1482,7 +1737,6 @@ mod spacing_tests {
         rom[0xffd5] = 0x21;
         let mut bus = SnesBus::new(crate::RomImage::from_bytes(rom).unwrap());
         let mut loc = LocalizationEngine::new();
-        loc.add_pair("HI!!", "Тест", "Зразок");
         let mut cpu = Cpu65816::new();
         cpu.pbr = 0xda;
         cpu.pc = 0x7f06;
@@ -1501,13 +1755,83 @@ mod spacing_tests {
     }
 
     #[test]
-    fn custom_pack_supports_arbitrary_source_keys() {
-        let mut engine=LocalizationEngine::new();
-        engine.add_pair("ZZZ_DEMO", "Ж", "Є");
-        engine.lang=LocLanguage::RussianRwe;
-        assert_eq!(engine.lookup("ZZZ_DEMO"),Some("Ж"));
-        engine.lang=LocLanguage::UkrainianRwe;
-        assert_eq!(engine.lookup("ZZZ_DEMO"),Some("Є"));
+    fn commander_address_and_kana_battle_call_are_contextual() {
+        let mut rom = vec![0; 0x20000];
+        rom[0xffd5] = 0x21;
+        let mut loc = LocalizationEngine::new();
+        let encode = |s: &str| s.chars().map(|c| crate::names::encode(c).unwrap()).collect::<Vec<_>>();
+        for (lang, address, call, imitation) in [
+            (LocLanguage::RussianRwe, "командир.", "Король Каны!", "королю Каны!"),
+            (LocLanguage::UkrainianRwe, "командире.", "Королю Кани!", "короля Кани!"),
+        ] {
+            loc.lang = lang;
+            assert_eq!(loc.battle_label("KING OF KANA!!"), Some(call));
+            assert_eq!(loc.lookup("KING OF KANA!!"), Some(imitation));
+            for (previous, text) in [("will serve in particular  ", address), ("Matelight.", "Командир.")] {
+                let mut bus = SnesBus::new(crate::RomImage::from_bytes(rom.clone()).unwrap());
+                let mut cpu = Cpu65816::new();
+                cpu.pbr = 0xda;
+                cpu.pc = 0x7f06;
+                bus.wram[0x78] = 0x7f;
+                let mut line = encode(previous);
+                line.push(0xfe);
+                cpu.y = line.len() as u16;
+                line.extend(encode("Commander. "));
+                line.push(0xff);
+                bus.wram[0x10000..0x10000+line.len()].copy_from_slice(&line);
+                let mut expected = SnesBus::new(crate::RomImage::from_bytes(rom.clone()).unwrap());
+                assert!(render_vwf_cyrillic_to_wram(&mut expected, text, 0));
+                assert!(loc.try_intercept_text_line(&mut cpu, &mut bus));
+                assert_eq!(cpu.y as usize, line.len()-1);
+                assert_eq!(bus.wram[0xe280..0xe680], expected.wram[0xe280..0xe680]);
+            }
+        }
+    }
+
+    #[test]
+    fn direct_addresses_depend_on_following_line() {
+        let mut rom = vec![0; 0x20000];
+        rom[0xffd5] = 0x21;
+        let mut loc = LocalizationEngine::new();
+        for lang in [LocLanguage::RussianRwe, LocLanguage::UkrainianRwe] {
+            loc.lang = lang;
+            let princess = [0xc8,17,8,13,2,4,18,18,0xa7,0xef,0xfe];
+            let dragons = [0xc3,8,13,6,0xef,0xbc,17,0x26,6,14,13,18,0xd8,0xef,0xef,0xfe];
+            let how = [0xc0,14,22,0xef,0x26,17,4,0xef,24,14,20,0xa7,0xfe];
+            let join = [0xc2,14,8,13,0xef,24,14,20,17,0xef,5,14,17,2,4,18,0xa5,0xfe];
+            for (first, second, key) in [
+                (&princess[..], &how[..], "PRINCESS? {GREETING}"),
+                (&princess[..], &join[..], "PRINCESS?"),
+                (&dragons[..], &join[..], "KING DRAGONS!! {SUMMONS}"),
+                (&dragons[..], &how[..], "KING DRAGONS!!"),
+            ] {
+                let mut bus = SnesBus::new(crate::RomImage::from_bytes(rom.clone()).unwrap());
+                let mut cpu = Cpu65816::new();
+                cpu.pbr = 0xda;
+                cpu.pc = 0x7f06;
+                cpu.y = 0;
+                bus.wram[0x78] = 0x7f;
+                let line = [first, second].concat();
+                bus.wram[0x10000..0x10000+line.len()].copy_from_slice(&line);
+                let mut expected = SnesBus::new(crate::RomImage::from_bytes(rom.clone()).unwrap());
+                render_vwf_cyrillic_to_wram(&mut expected, loc.lookup(key).unwrap(), 0);
+                assert!(loc.try_intercept_text_line(&mut cpu, &mut bus));
+                assert_eq!(cpu.y as usize, first.len()-1);
+                assert_eq!(bus.wram[0x95f], expected.wram[0x95f]);
+            }
+        }
+    }
+
+    #[test]
+    fn teid_ether_reward_has_translations() {
+        let bytes = [0xbe,0x0e,0x14,0x0d,0x03,0xef,0xb4,0xaa,0xbd,0xcc,0xc0,0xbd,0xca,0xab,0xd3];
+        let key = decode_vwf_line(&bytes).to_uppercase();
+        assert_eq!(key, "FOUND 5[ETHER].");
+        let mut loc = LocalizationEngine::new();
+        for (lang, word) in [(LocLanguage::RussianRwe,"эфира"), (LocLanguage::UkrainianRwe,"ефіру")] {
+            loc.lang = lang;
+            assert!(loc.lookup(&key).unwrap().contains(word));
+        }
     }
 
     #[test]
@@ -1547,6 +1871,46 @@ mod spacing_tests {
 }
 
 #[test]
+fn item_targets_share_save_maps_but_translate_names_and_stats() {
+    let mut loc = LocalizationEngine::new();
+    let mut ppu = crate::ppu::Ppu::new();
+    ppu.bgmode = 9;
+    ppu.obsel = 3;
+    for (reg, value) in [(0x2107,0x38),(0x2108,0x53),(0x2109,0x4a),(0x210b,0x10)] {
+        ppu.write_reg(reg, value);
+    }
+    assert!(ppu.save_maps() && ppu.squad_maps());
+    for member in [0, 3] {
+        let start = 0x5033 + member * 6 * 32;
+        ppu.vram[start..start+3].copy_from_slice(&[0x20ba,0x20d1,0x20cd]);
+        ppu.vram[start+7..start+9].copy_from_slice(&[0x28c4,0x28ce]);
+        ppu.vram[start+64..start+67].copy_from_slice(&[0x28c0,0x28c8,0x28d4]);
+        ppu.vram[start+96..start+99].copy_from_slice(&[0x28cb,0x28c8,0x28d4]);
+        let at = start - 0x4800;
+        for (lang, level) in [(LocLanguage::RussianRwe,'У'),(LocLanguage::UkrainianRwe,'Р')] {
+            loc.lang = lang;
+            loc.prepare_battle_tiles(&mut ppu);
+            for (off, ch) in [(0,'Б'),(7,level),(64,'З'),(96,'С')] {
+                assert_eq!(ppu.labels[at+off].unwrap().1, cyrillic_glyph_8x8(ch));
+            }
+            for off in [9, 66, 68, 98, 100] {
+                assert!(ppu.labels[at+off].is_none());
+            }
+        }
+        let mut slots = [0xff; 16];
+        for (i, c) in "ABCDEFGX".chars().enumerate() {
+            slots[i] = crate::names::encode(c).unwrap();
+            if i < 7 { ppu.vram[start+i] = 0x2000 | u16::from(slots[i]); }
+        }
+        loc.prepare_battle_tiles_with_names(&mut ppu, &slots);
+        let last = ppu.labels[at+6].unwrap().1;
+        assert!(last.iter().any(|&bits| bits != 0));
+        assert!(last.iter().all(|&bits| bits & 0x0f == 0));
+        ppu.vram[start..start+101].fill(0);
+    }
+}
+
+#[test]
 fn deployment_takes_priority_over_save_map_layout() {
     let mut loc=LocalizationEngine::new();
     let mut ppu=crate::ppu::Ppu::new();
@@ -1572,7 +1936,6 @@ fn deployment_takes_priority_over_save_map_layout() {
 #[test]
 fn dragon_order_is_localized_without_changing_vram() {
     let mut loc=LocalizationEngine::new();
-    loc.load_battle_json_str(r#"{"COME":["Тест","Зразок"]}"#);
     let mut ppu=crate::ppu::Ppu::new();
     ppu.bgmode=9;
     ppu.obsel=3;
@@ -1593,10 +1956,8 @@ fn dragon_order_is_localized_without_changing_vram() {
 
 #[test]
 fn battle_dictionary_has_both_languages_and_renderable_glyphs() {
-    let mut loc=LocalizationEngine::new();
-    loc.battle.clear();
-    loc.load_battle_json_str(r#"{"demo":["Тест","Зразок"]}"#);
-    assert_eq!(loc.battle.len(),1);
+    let loc=LocalizationEngine::new();
+    assert!(!loc.battle.is_empty());
     for (key,pair) in &loc.battle {
         for text in pair {
             assert!(!text.trim().is_empty(),"{key}");
@@ -1610,7 +1971,6 @@ fn battle_dictionary_has_both_languages_and_renderable_glyphs() {
 #[test]
 fn casters_and_dragons_have_distinct_name_layouts() {
     let mut loc=LocalizationEngine::new();
-    loc.load_battle_json_str(r#"{"SENDAC":["С","С"], "SORCEROR":["Демо","Взірець"], "SALAMAND":["Самплсемпр","Самплсемпр"]}"#);
     let mut ppu=crate::ppu::Ppu::new();
     ppu.bgmode=9;
     ppu.obsel=3;
@@ -1628,6 +1988,18 @@ fn casters_and_dragons_have_distinct_name_layouts() {
         assert_eq!(ppu.labels[0x1001].unwrap().1,cyrillic_glyph_8x8('С'));
         assert!(ppu.labels[0x1008..0x1010].iter().all(Option::is_some));
     }
+    let mut hero = [0xff; 16];
+    ppu.vram[0x5801..0x5808].fill(0x22ef);
+    for (i,c) in "FIRE".chars().enumerate() {
+        hero[i] = crate::names::encode(c).unwrap();
+        ppu.vram[0x5801+i] = 0x2200 | u16::from(hero[i]);
+    }
+    for lang in [LocLanguage::RussianRwe, LocLanguage::UkrainianRwe] {
+        loc.lang = lang;
+        loc.prepare_battle_tiles_with_names(&mut ppu, &hero);
+        assert_eq!(ppu.labels[0x1001].unwrap().1, cyrillic_glyph_8x8('F'));
+        assert_eq!(loc.battle_label("FIRE"), Some(if lang == LocLanguage::RussianRwe { "Огонь" } else { "Вогонь" }));
+    }
     ppu.vram[0x5801..0x5811].fill(0x22ef);
     for (i,c) in "SALAMAND".chars().enumerate() {
         ppu.vram[0x5801+i]=0x2200|u16::from(crate::names::encode(c).unwrap());
@@ -1640,6 +2012,23 @@ fn casters_and_dragons_have_distinct_name_layouts() {
     }
     loc.prepare_battle_tiles(&mut ppu);
     assert_eq!(ppu.labels[0x1001].unwrap().1,cyrillic_glyph_8x8('F'));
+    for lang in [LocLanguage::RussianRwe, LocLanguage::UkrainianRwe] {
+        loc.lang = lang;
+        for name in DRAGON_NAMES {
+            ppu.vram[0x5801..0x5811].fill(0x22ef);
+            for (i,c) in name.chars().enumerate() {
+                ppu.vram[0x5801+i] = 0x2200 | u16::from(crate::names::encode(c).unwrap());
+            }
+            let text = loc.lookup(name).unwrap();
+            assert!(text.chars().count()*8 <= 16*8-4);
+            let stats = ppu.vram[0x5811..0x5820].to_vec();
+            loc.prepare_battle_tiles(&mut ppu);
+            for (i,c) in text.chars().enumerate() {
+                assert_eq!(ppu.labels[0x1001+i].unwrap().1, cyrillic_glyph_8x8(c));
+            }
+            assert_eq!(&ppu.vram[0x5811..0x5820], stats.as_slice());
+        }
+    }
 }
 
 #[test]
@@ -1691,7 +2080,6 @@ fn phase_captions_follow_language_without_touching_tiles() {
 #[test]
 fn arena_highlight_and_rewards_preserve_totals() {
     let mut loc=LocalizationEngine::new();
-    loc.load_battle_json_str(r#"{"BYU":["Тст","Зрз"]}"#);
     let mut ppu=crate::ppu::Ppu::new();
     ppu.bgmode=10;
     ppu.obsel=0x63;
@@ -1732,8 +2120,6 @@ fn arena_description_requires_the_complete_tilemap() {
         bus.ppu.vram[0x62e2+x]=0x2019+x as u16*2;
     }
     let mut loc=LocalizationEngine::new();
-    loc.add_pair("FIRE MAGIC","Тест","Зразок");
-    loc.add_pair("I'LL BREAK THIS...", "Тест", "Проба");
     let mut rendered=Vec::new();
     for language in [LocLanguage::RussianRwe,LocLanguage::UkrainianRwe] {
         loc.lang=language;
@@ -1763,13 +2149,12 @@ fn arena_description_requires_the_complete_tilemap() {
 #[test]
 fn ship_name_uses_player_spelling_in_both_languages() {
     let mut loc = LocalizationEngine::new();
-    loc.add_pair("TEST {SHIP}", "Корабль {SHIP}", "Корабель {SHIP}");
-    loc.add_pair("TEST", "Фаренгейта", "Фаренгейта");
     let encode = |s: &str| s.chars().map(|c| crate::names::encode(c).unwrap()).collect::<Vec<_>>();
     for lang in [LocLanguage::RussianRwe, LocLanguage::UkrainianRwe] {
         loc.lang = lang;
-        let map = if lang == LocLanguage::RussianRwe { &loc.ru_map } else { &loc.uk_map };
-        for (key, text) in map.iter().filter(|(_, t)| t.contains("Фаренгейт")) {
+        // A hashed pack cannot supply the source key for template lookup through iteration.
+        for key in ["ON FARENHEIT.", "YOU ARE ON FARENHEIT...", "FRONT OF FARENHEIT!!"] {
+            let text = loc.lookup(key).unwrap();
             assert!(loc.ship_line(key, text, &encode("FARENEIT")).is_none());
             let line = loc.ship_line(key, text, &encode("Луна")).unwrap();
             assert!(line.contains("Луна") && !line.contains("{SHIP}"), "{key}: {line}");
@@ -1798,7 +2183,6 @@ fn short_save_titles_fit_the_slot() {
 #[test]
 fn shop_captions_preserve_prices_and_cursor() {
     let mut loc = LocalizationEngine::new();
-    loc.load_battle_json_str(r#"{"LONG":["Меч","Меч"]}"#);
     let mut ppu = crate::ppu::Ppu::new();
     ppu.bgmode = 9;
     ppu.obsel = 3;

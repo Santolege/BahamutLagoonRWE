@@ -1,6 +1,43 @@
 use crate::config::{Language, SmoothingMode};
 
+// Translate client messages at display time so language changes apply immediately.
+pub fn ra_message(lang: Language, raw: &str) -> String {
+    let uk = match lang {
+        Language::English => return raw.to_owned(),
+        Language::Ukrainian => true,
+        _ => false,
+    };
+    let (ru, ua) = match raw {
+        "Connecting to RetroAchievements..." => ("Подключение к RetroAchievements...", "Підключення до RetroAchievements..."),
+        "Syncing RA #2257..." => ("Синхронизация RA #2257...", "Синхронізація RA #2257..."),
+        "Missing Token in RA response" => ("Сервис RA не прислал токен", "Сервіс RA не надіслав токен"),
+        "RA: Invalid credentials" => ("RA: проверьте логин и пароль", "RA: перевірте логін і пароль"),
+        "RA: Failed to fetch RA #2257" => ("Не удалось получить данные RA #2257", "Не вдалося отримати дані RA #2257"),
+        _ => {
+            for (prefix, ru, ua) in [
+                ("Network error: ", "Ошибка сети: ", "Помилка мережі: "),
+                ("Invalid JSON: ", "Ошибка формата JSON: ", "Помилка формату JSON: "),
+            ] {
+                if let Some(detail) = raw.strip_prefix(prefix) {
+                    return format!("{}{detail}", if uk { ua } else { ru });
+                }
+            }
+            if let Some(code) = raw.strip_prefix("RA HTTP ").and_then(|s| s.strip_suffix(": check username/password")) {
+                let hint = if uk { "перевірте логін і пароль" } else { "проверьте логин и пароль" };
+                return format!("RA HTTP {code}: {hint}");
+            }
+            return raw.to_owned();
+        }
+    };
+    (if uk { ua } else { ru }).to_owned()
+}
+
 pub struct Strings {
+    pub qs_error: &'static str,
+    pub qs_keys: &'static str,
+    pub ra_sample_title: &'static str,
+    pub ra_sample_desc: &'static str,
+    pub ra_points: &'static str,
     pub title_banner: &'static str,
     pub top_lang_label: &'static str,
     pub top_online: &'static str,
@@ -82,6 +119,11 @@ pub fn smoothing_label(lang: Language, mode: SmoothingMode) -> &'static str {
 }
 
 static EN: Strings = Strings {
+    qs_error: "Error",
+    qs_keys: "F5: Save | F6: Load",
+    ra_sample_title: "Wings of Bahamut",
+    ra_sample_desc: "Complete the opening chapter and join Byuu's squad.",
+    ra_points: "pts",
     title_banner: "BAHAMUT LAGOON — RUST WINDOWS EDITION",
     top_lang_label: "Language",
     top_online: "ONLINE",
@@ -146,6 +188,11 @@ static EN: Strings = Strings {
 };
 
 static RU: Strings = Strings {
+    qs_error: "Ошибка",
+    qs_keys: "F5: Сохранить | F6: Загрузить",
+    ra_sample_title: "Крылья Бахамута",
+    ra_sample_desc: "Пройдите первую главу и вступите в отряд Бью.",
+    ra_points: "очк.",
     title_banner: "BAHAMUT LAGOON — RUST WINDOWS EDITION",
     top_lang_label: "Язык",
     top_online: "В СЕТИ",
@@ -162,9 +209,9 @@ static RU: Strings = Strings {
     opt_volume: "Громкость музыки",
     opt_achievements: "Достижения (RetroAchievements)",
     back: "Назад",
-    smooth_nearest: "Чёткие пиксели (Nearest)",
-    smooth_bilinear: "Сглаживание (Bilinear)",
-    smooth_crt: "Сканлайны (CRT)",
+    smooth_nearest: "Чёткие пиксели",
+    smooth_bilinear: "Билинейный фильтр",
+    smooth_crt: "Эффект ЭЛТ",
     ctrl_mouse: "Меню мышью",
     ctrl_gamepad: "Геймпад XInput",
     ctrl_press_key: "[Нажмите клавишу...]",
@@ -181,21 +228,21 @@ static RU: Strings = Strings {
     qs_loaded: "Загружено",
     qs_slot_selected: "Активный слот",
     cheat_unlocked_title: "Секретное меню открыто!",
-    cheat_unlocked_desc: "Раздел Читы теперь доступен в меню.",
+    cheat_unlocked_desc: "В меню появился раздел «Читы».",
     cheat_inf_gold: "Бесконечное золото (9 999 999)",
-    cheat_byuu_hp: "Бью: бесконечное HP (9999)",
-    cheat_byuu_mp: "Бью: бесконечное MP (999)",
+    cheat_byuu_hp: "Бью: здоровье без потерь (9999)",
+    cheat_byuu_mp: "Бью: магия без затрат (999)",
     cheat_byuu_exp: "Бью: максимум опыта (EXP)",
-    cheat_dragon_hp: "Саламандер: бесконечное HP",
+    cheat_dragon_hp: "Саламандер: здоровье без потерь",
     cheat_dragon_exp: "Саламандер: максимум опыта",
-    cheat_turbo2: "Турбо-скорость (2x)",
-    cheat_turbo4: "Супер-скорость (4x)",
+    cheat_turbo2: "Ускорение (2x)",
+    cheat_turbo4: "Ускорение (4x)",
     cheat_slowmo: "Замедление (0.5x)",
     ra_user: "Логин RA",
-    ra_pass: "Пароль / Токен",
+    ra_pass: "Пароль / токен",
     ra_hardcore: "Хардкор-режим",
     ra_connect: "Подключить и синхронизировать",
-    ra_test_toast: "Тест всплывашки ачивки",
+    ra_test_toast: "Проверить уведомление",
     ra_toast_header: "ДОСТИЖЕНИЕ ПОЛУЧЕНО!",
     ra_status_offline: "Офлайн — введите логин и пароль/токен (Ctrl+V)",
     ra_status_connected: "Подключено",
@@ -206,10 +253,15 @@ static RU: Strings = Strings {
     footer_cheats: "Колесо/Стрелки: Список | Enter/Клик: Вкл/Выкл чит",
     footer_lang_rwe: "Словари RWE: assets/locales/ru_rwe.json и uk_rwe.json",
     footer_lang_chiefnet: "Образ Chief-Net: assets/locales/ru_chiefnet/rom.smc",
-    hint_open_menu: "F1/Esc: Меню | F5/F6/F7: Сейвы",
+    hint_open_menu: "F1/Esc: Меню | F5/F6/F7: Сохранения",
 };
 
 static UK: Strings = Strings {
+    qs_error: "Помилка",
+    qs_keys: "F5: Зберегти | F6: Завантажити",
+    ra_sample_title: "Крила Бахамута",
+    ra_sample_desc: "Пройдіть перший розділ і вступіть до загону Б'ю.",
+    ra_points: "оч.",
     title_banner: "BAHAMUT LAGOON — RUST WINDOWS EDITION",
     top_lang_label: "Мова",
     top_online: "У МЕРЕЖІ",
@@ -226,9 +278,9 @@ static UK: Strings = Strings {
     opt_volume: "Гучність музики",
     opt_achievements: "Досягнення (RetroAchievements)",
     back: "Назад",
-    smooth_nearest: "Чіткі пікселі (Nearest)",
-    smooth_bilinear: "Згладжування (Bilinear)",
-    smooth_crt: "Сканлайни (CRT)",
+    smooth_nearest: "Чіткі пікселі",
+    smooth_bilinear: "Білінійний фільтр",
+    smooth_crt: "Ефект ЕПТ",
     ctrl_mouse: "Меню мишею",
     ctrl_gamepad: "Геймпад XInput",
     ctrl_press_key: "[Натисніть клавішу...]",
@@ -245,21 +297,21 @@ static UK: Strings = Strings {
     qs_loaded: "Завантажено",
     qs_slot_selected: "Активний слот",
     cheat_unlocked_title: "Секретне меню відкрито!",
-    cheat_unlocked_desc: "Розділ Чіти тепер доступний у меню.",
+    cheat_unlocked_desc: "У меню з’явився розділ «Чіти».",
     cheat_inf_gold: "Нескінченне золото (9 999 999)",
-    cheat_byuu_hp: "Б'ю: нескінченне HP (9999)",
-    cheat_byuu_mp: "Б'ю: нескінченне MP (999)",
+    cheat_byuu_hp: "Б'ю: здоров’я без втрат (9999)",
+    cheat_byuu_mp: "Б'ю: магія без витрат (999)",
     cheat_byuu_exp: "Б'ю: максимум досвіду (EXP)",
-    cheat_dragon_hp: "Саламандер: нескінченне HP",
+    cheat_dragon_hp: "Саламандер: здоров’я без втрат",
     cheat_dragon_exp: "Саламандер: максимум досвіду",
-    cheat_turbo2: "Турбо-швидкість (2x)",
-    cheat_turbo4: "Супер-швидкість (4x)",
+    cheat_turbo2: "Прискорення (2x)",
+    cheat_turbo4: "Прискорення (4x)",
     cheat_slowmo: "Уповільнення (0.5x)",
     ra_user: "Логін RA",
-    ra_pass: "Пароль / Токен",
+    ra_pass: "Пароль / токен",
     ra_hardcore: "Хардкор-режим",
     ra_connect: "Підключити та синхронізувати",
-    ra_test_toast: "Тест сповіщення досягнення",
+    ra_test_toast: "Перевірити сповіщення",
     ra_toast_header: "ДОСЯГНЕННЯ ОТРИМАНО!",
     ra_status_offline: "Офлайн — введіть логін і пароль/токен (Ctrl+V)",
     ra_status_connected: "Підключено",
@@ -270,5 +322,5 @@ static UK: Strings = Strings {
     footer_cheats: "Колесо/Стрілки: Список | Enter/Клік: Увімк/Вимк чіт",
     footer_lang_rwe: "Словники RWE: assets/locales/ru_rwe.json і uk_rwe.json",
     footer_lang_chiefnet: "Образ Chief-Net: assets/locales/ru_chiefnet/rom.smc",
-    hint_open_menu: "F1/Esc: Меню | F5/F6/F7: Сейви",
+    hint_open_menu: "F1/Esc: Меню | F5/F6/F7: Збереження",
 };

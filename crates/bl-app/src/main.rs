@@ -484,7 +484,7 @@ fn run_windowed(
                                 ));
                             }
                             Err(e) => {
-                                ui.push_toast(Toast::new(s.qs_header.into(), "Error".into(), e, None));
+                                ui.push_toast(Toast::new(s.qs_header.into(), s.qs_error.into(), e, None));
                             }
                         }
                     }
@@ -509,7 +509,7 @@ fn run_windowed(
                                     ));
                                 }
                                 Err(e) => {
-                                    ui.push_toast(Toast::new(s.qs_header.into(), "Error".into(), e, None));
+                                    ui.push_toast(Toast::new(s.qs_header.into(), s.qs_error.into(), e, None));
                                 }
                             }
                         }
@@ -519,7 +519,7 @@ fn run_windowed(
                         ui.push_toast(Toast::new(
                             s.qs_header.into(),
                             format!("{}: {} / 5", s.qs_slot_selected, ui.quick_slot + 1),
-                            "F5: Save | F6: Load".into(),
+                            s.qs_keys.into(),
                             None,
                         ));
                     }
@@ -853,7 +853,7 @@ fn handle_menu_key(
                     ));
                 }
                 Err(e) => {
-                    ui.push_toast(Toast::new(s.qs_header.into(), "Error".into(), e, None));
+                    ui.push_toast(Toast::new(s.qs_header.into(), s.qs_error.into(), e, None));
                 }
             }
         }
@@ -910,7 +910,7 @@ fn handle_menu_key(
                                 ));
                             }
                             Err(e) => {
-                                ui.push_toast(Toast::new(s.qs_header.into(), "Error".into(), e, None));
+                                ui.push_toast(Toast::new(s.qs_header.into(), s.qs_error.into(), e, None));
                             }
                         }
                     }
@@ -1012,8 +1012,8 @@ fn handle_menu_key(
                 4 => {
                     ui.push_toast(Toast::new(
                         s.ra_toast_header.into(),
-                        "Wings of Bahamut".into(),
-                        "Complete the opening chapter and join Byuu's squad.".into(),
+                        s.ra_sample_title.into(),
+                        s.ra_sample_desc.into(),
                         Some(10),
                     ));
                 }

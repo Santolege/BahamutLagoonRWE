@@ -60,7 +60,7 @@ impl SnesSystem {
     /// Run one full NTSC frame (262 scanlines: 0..223 active, 224..261 VBlank).
     pub fn run_frame(&mut self, dispatch: Option<RecompDispatchFn>) -> FrameStats {
         if self.bus.rom.is_verified_build() {
-            self.loc.prepare_battle_tiles(&mut self.bus.ppu);
+            self.loc.prepare_battle_tiles_with_names(&mut self.bus.ppu, &self.bus.wram[0x2b00..0x2b48]);
             self.loc.arena_description(&mut self.bus);
         }
         let mut stats = FrameStats {

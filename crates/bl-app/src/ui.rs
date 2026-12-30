@@ -208,7 +208,7 @@ pub fn render_overlay(
     }
 
     if let Some(toast) = ui.toasts.first() {
-        render_toast(buf, toast);
+        render_toast(buf, toast, tr(cfg.language).ra_points);
     }
 }
 
@@ -385,7 +385,7 @@ fn render_menu(
             } else if ra_connected {
                 format!("{}: {ra_unlocked}/{ra_total}", s.ra_status_connected)
             } else if !ra_status.is_empty() {
-                ra_status.to_string()
+                crate::i18n::ra_message(cfg.language, ra_status)
             } else {
                 s.ra_status_offline.into()
             };
@@ -437,7 +437,7 @@ fn render_menu(
     }
 }
 
-fn render_toast(buf: &mut [u32], toast: &Toast) {
+fn render_toast(buf: &mut [u32], toast: &Toast, unit: &str) {
     let w = 316usize;
     let h = 76usize;
     let elapsed = toast.total_frames.saturating_sub(toast.frames_left);
@@ -465,7 +465,7 @@ fn render_toast(buf: &mut [u32], toast: &Toast) {
     draw_text_clipped(buf, x + 58, y + 24, &clip_chars(&toast.title, max_chars), bl_runtime::theme::WHITE, x + w - 8);
 
     let body = if let Some(pts) = toast.points {
-        format!("+{} pts - {}", pts, toast.description)
+        format!("+{} {unit} - {}", pts, toast.description)
     } else {
         toast.description.clone()
     };

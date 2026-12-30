@@ -8,13 +8,15 @@
 
 ## Portable Windows x64 preview
 
+**2026-12-30** Updated Russian and Ukrainian dialogue, dragon commands, menus and achievement notifications. The item target list now shows localized names and stats. Long custom names have extra space before the level indicator. Each language pack has 10,249 entries, plus 611 shared battle pairs.
+
 [Download EXE and Russian/Ukrainian packs](https://github.com/Santolege/BahamutLagoonRWE/raw/refs/heads/main/portable/RWE-Windows-x64.zip)
 
 Extract the entire ZIP. Place your own supported DeJap image named `bahamut_lagoon.sfc` and your own 64-byte SPC700 IPL named `spc700-ipl.bin` next to the EXE. Open PowerShell in that folder and run `.\BahamutLagoonRWE.exe --lang ru` or `.\BahamutLagoonRWE.exe --lang uk`. Use `--rom "path to your image"` for another filename. Keep the assets folder beside the EXE. No ROM, IPL or music is supplied.
 
 This preview uses the interpreter and loads the IPL at startup. Performance may differ from the locally recompiled build. Translations are in progress. The external packs use SHA-256 lookup IDs in place of English script keys. Build the preview from source with `cargo build --release -p bl-app --features portable`.
 
-ZIP SHA-256 `30e2a881d9cb261b799b56f427a9d59cf0ee29fa4bf2d4e4e4fdcc157e48223a`
+ZIP SHA-256 `8b0705b05c3f1d93a4f1ee2d834dc94d4acc3387ad32a5438c86b2cad5be3f5d`
 
 ## What you download
 
